@@ -14,10 +14,11 @@ from sqlalchemy.orm import Session
 
 from app.models.bitbucket_main_branch_status import BitbucketMainBranchStatus
 from app.models.client import Client
+from app.models.crm_order import CrmOrder, CrmOrderPosition
 from app.models.deployable_task import DeployableTask
 from app.models.team import Team
 from app.models.user import User, UserRole
-from app.services.task_source import TaskSourceProvider
+from app.services.task_source import CrmOrderInfo, TaskSourceProvider
 
 
 @dataclass
@@ -257,6 +258,109 @@ def sync_deployable_tasks(db: Session, provider: TaskSourceProvider) -> Deployab
 
     db.commit()
     return DeployableTaskSyncResult(created=created, updated=updated)
+
+
+@dataclass
+class CrmOrderSyncResult:
+    created: int
+    updated: int
+    closed: int
+    total_reported: int  # the CRM's own @total — compare against PlanVisu's "Orders(N)"
+    complete: bool
+
+    @property
+    def open_count(self) -> int:
+        return self.created + self.updated
+
+
+def upsert_crm_order(db: Session, info: CrmOrderInfo, now: datetime) -> bool:
+    """Insert or update one order and all its positions; returns True if it was new.
+
+    Shared by sync_crm_orders() and the one-off backfill_crm_orders(). Positions that are
+    in the database but not in `info` are marked inactive, never deleted — a request may
+    point at them. A closed order in `info` keeps any closed_at it already had, so a
+    re-run doesn't move the date.
+    """
+    order = db.get(CrmOrder, info.id)
+    created = order is None
+    if created:
+        order = CrmOrder(id=info.id, first_seen_at=now)
+        db.add(order)
+
+    order.custom_id = info.custom_id
+    order.name = info.name
+    order.customer_crm_id = info.customer_crm_id
+    order.customer_name = info.customer_name
+    order.source_type = info.source_type
+    order.source_id = info.source_id
+    if info.is_closed:
+        order.is_closed = True
+        order.closed_at = order.closed_at or now
+    else:
+        order.is_closed = False
+        order.closed_at = None
+    order.last_synced_at = now
+
+    existing = {position.id: position for position in order.positions}
+    for position_info in info.positions:
+        position = existing.pop(position_info.id, None)
+        if position is None:
+            position = CrmOrderPosition(id=position_info.id)
+            order.positions.append(position)
+        position.pos = position_info.pos
+        position.item_crm_id = position_info.item_crm_id
+        position.item_custom_id = position_info.item_custom_id
+        position.item_name = position_info.item_name
+        position.quantity = position_info.quantity
+        position.due_date = _parse_due_date(position_info.due_date)
+        position.status = position_info.status
+        position.status_plan = position_info.status_plan
+        position.operations = position_info.operations
+        position.is_active = True
+        position.last_synced_at = now
+    for dropped in existing.values():
+        dropped.is_active = False
+    return created
+
+
+def sync_crm_orders(db: Session, provider: TaskSourceProvider) -> CrmOrderSyncResult:
+    """Mirror every open CRM order (all teams) and its positions from /planvisu/orders/list.
+
+    Orders we hold that aren't in the fetch are marked closed — but ONLY when the fetch
+    was complete (every one of the CRM's @total orders seen). A run cut short by a
+    timeout, a 500 or a short page must never close an order that is still open: the
+    old deployable-tasks sync's opposite failure (it never closed anything, so all 208
+    of its rows still said PLANNED) is what this import replaces, and closing too
+    eagerly would be just as wrong.
+
+    The fetch happens before any write and everything commits once at the end, so a
+    failing CRM leaves the tables exactly as they were.
+    """
+    fetch = provider.list_orders()
+    now = datetime.now(timezone.utc)
+    created = updated = closed = 0
+    try:
+        for info in fetch.orders:
+            if upsert_crm_order(db, info, now):
+                created += 1
+            else:
+                updated += 1
+
+        if fetch.complete:
+            fetched_ids = {info.id for info in fetch.orders}
+            for order in db.query(CrmOrder).filter(CrmOrder.is_closed.is_(False)).all():
+                if order.id not in fetched_ids:
+                    order.is_closed = True
+                    order.closed_at = now
+                    closed += 1
+        db.commit()
+    except Exception:
+        db.rollback()
+        raise
+
+    return CrmOrderSyncResult(
+        created=created, updated=updated, closed=closed, total_reported=fetch.total, complete=fetch.complete
+    )
 
 
 def sync_bitbucket_main_status(db: Session, provider) -> None:
