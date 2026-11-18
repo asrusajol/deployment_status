@@ -14,6 +14,7 @@ from app.services.bitbucket_source import BitbucketCloudProvider
 from app.services.client_merge import ClientMergeError, merge_clients
 from app.services.reports import users_by_team
 from app.services.sync import (
+    backfill_crm_orders,
     sync_bitbucket_main_status,
     sync_clients,
     sync_crm_orders,
@@ -197,6 +198,27 @@ def cmd_sync_orders(_args: argparse.Namespace) -> None:
         sys.exit(1)
 
 
+def cmd_backfill_crm_orders(_args: argparse.Namespace) -> None:
+    # One-off, run once on each server after the migration that adds crm_orders (see the
+    # README's deploy checklist). Safe to run again: it only fills crm_position_ids where
+    # a request has none yet.
+    settings = get_settings()
+    provider = InHouseTaskSourceProvider(settings)
+    db = SessionLocal()
+    try:
+        result = backfill_crm_orders(db, provider)
+    finally:
+        db.close()
+    if not result.complete:
+        print("Backfill: the CRM's order list came back incomplete — nothing was written. Run it again.")
+        sys.exit(1)
+    skipped = ", ".join(str(request_id) for request_id in result.skipped_request_ids) or "none"
+    print(
+        f"Backfill: {result.orders_imported} orders imported, {result.requests_updated} requests updated, "
+        f"skipped: {skipped}"
+    )
+
+
 def cmd_sync_bitbucket_main(_args: argparse.Namespace) -> None:
     # Meant to be run every 5 minutes via cron, same as deployable-tasks — see
     # README's crontab section. Refreshes the single cached row deploy_request()
@@ -302,6 +324,12 @@ def main() -> None:
         help="Deprecated alias for sync-orders",
     )
     deployable_tasks_parser.set_defaults(func=cmd_sync_orders)
+
+    backfill_parser = subparsers.add_parser(
+        "backfill-crm-orders",
+        help="One-off: point requests made before the orders import at their CRM positions",
+    )
+    backfill_parser.set_defaults(func=cmd_backfill_crm_orders)
 
     sync_bitbucket_main_parser = subparsers.add_parser(
         "sync-bitbucket-main",

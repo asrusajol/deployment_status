@@ -630,3 +630,132 @@ def test_sync_crm_orders_leaves_already_closed_orders_alone(db_session):
 
     assert result.closed == 0
     assert db_session.get(CrmOrder, 2).closed_at == closed_at
+
+
+# --- backfill_crm_orders(): old requests onto CRM positions (one-off, see the spec)
+
+from app.models.deployment_request import DeploymentRequest  # noqa: E402
+from app.services.sync import backfill_crm_orders  # noqa: E402
+
+
+def _old_task(session, id, order_id=1):
+    session.add(
+        DeployableTask(id=id, order_id=order_id, task_id="PR-03161", pos_id="0040", target="live", target_status="PLANNED")
+    )
+
+
+def _old_request(session, deployable_task_ids, crm_position_ids=None, task_id="PR-03161"):
+    request = DeploymentRequest(
+        task_id=task_id,
+        module_name="BaseVisu",
+        deployable_task_ids=deployable_task_ids,
+        crm_position_ids=crm_position_ids,
+        created_at=datetime(2026, 9, 1),
+    )
+    session.add(request)
+    session.commit()
+    return request
+
+
+def _closed_order_with_ops(id, ops_by_position):
+    """ops_by_position: {position_id: [operation ids]}"""
+    positions = [
+        _position(position_id, pos=str(10 * (i + 1)), operations=[{"id": op} for op in ops])
+        for i, (position_id, ops) in enumerate(ops_by_position.items())
+    ]
+    return _order_info(id, positions=positions, is_closed=True)
+
+
+def _backfill_fixture(session):
+    _old_task(session, 2838)
+    _old_task(session, 2846)
+    session.commit()
+    first = _old_request(session, "2838")
+    second = _old_request(session, "2846,2838")
+    fetch = _fetch(_closed_order_with_ops(1, {891: [2838], 892: [2846]}))
+    return first, second, FakeOrdersProvider(fetch)
+
+
+def test_backfill_maps_old_operation_ids_to_positions(db_session):
+    first, second, provider = _backfill_fixture(db_session)
+
+    result = backfill_crm_orders(db_session, provider)
+
+    assert provider.statuses == ["all"]
+    assert (result.requests_updated, result.skipped_request_ids, result.complete) == (2, [], True)
+    assert result.orders_imported == 1
+    db_session.refresh(first)
+    db_session.refresh(second)
+    assert first.crm_position_ids == "891"
+    assert second.crm_position_ids == "892,891"
+    order = db_session.get(CrmOrder, 1)
+    assert order.is_closed is True
+    assert order.closed_at is not None
+    assert {p.id for p in order.positions} == {891, 892}
+
+
+def test_backfill_leaves_deployable_task_ids_and_text_untouched(db_session):
+    first, second, provider = _backfill_fixture(db_session)
+    backfill_crm_orders(db_session, provider)
+    db_session.refresh(second)
+    assert (second.deployable_task_ids, second.task_id, second.module_name) == ("2846,2838", "PR-03161", "BaseVisu")
+    assert db_session.query(DeployableTask).count() == 2
+
+
+def test_backfill_never_overwrites_existing_crm_position_ids(db_session):
+    _old_task(db_session, 2838)
+    db_session.commit()
+    already = _old_request(db_session, "2838", crm_position_ids="555")
+    result = backfill_crm_orders(db_session, FakeOrdersProvider(_fetch(_closed_order_with_ops(1, {891: [2838]}))))
+    db_session.refresh(already)
+    assert already.crm_position_ids == "555"
+    assert result.requests_updated == 0
+
+
+def test_backfill_skips_request_with_unmappable_id(db_session):
+    _old_task(db_session, 2838)
+    _old_task(db_session, 4000)
+    db_session.commit()
+    partly = _old_request(db_session, "2838,4000")
+    result = backfill_crm_orders(db_session, FakeOrdersProvider(_fetch(_closed_order_with_ops(1, {891: [2838]}))))
+    db_session.refresh(partly)
+    assert partly.crm_position_ids is None
+    assert result.skipped_request_ids == [partly.id]
+
+
+def test_backfill_is_idempotent(db_session):
+    first, second, provider = _backfill_fixture(db_session)
+    backfill_crm_orders(db_session, provider)
+    closed_at = db_session.get(CrmOrder, 1).closed_at
+
+    again = backfill_crm_orders(db_session, provider)
+
+    assert again.requests_updated == 0
+    db_session.refresh(second)
+    assert second.crm_position_ids == "892,891"
+    assert db_session.get(CrmOrder, 1).closed_at == closed_at
+    assert db_session.query(CrmOrderPosition).count() == 2
+
+
+def test_backfill_writes_nothing_when_fetch_incomplete(db_session):
+    _old_task(db_session, 2838)
+    db_session.commit()
+    request = _old_request(db_session, "2838")
+    fetch = _fetch(_closed_order_with_ops(1, {891: [2838]}), complete=False)
+
+    result = backfill_crm_orders(db_session, FakeOrdersProvider(fetch))
+
+    assert result.complete is False
+    db_session.refresh(request)
+    assert request.crm_position_ids is None
+    assert db_session.query(CrmOrder).count() == 0
+
+
+def test_backfill_only_imports_orders_behind_old_rows(db_session):
+    first, second, _ = _backfill_fixture(db_session)
+    unrelated = _closed_order_with_ops(2, {900: [9999]})
+    fetch = _fetch(_closed_order_with_ops(1, {891: [2838], 892: [2846]}), unrelated)
+
+    backfill_crm_orders(db_session, FakeOrdersProvider(fetch))
+
+    assert db_session.get(CrmOrder, 2) is None

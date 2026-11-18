@@ -63,3 +63,39 @@ def test_deployable_tasks_command_is_an_alias_for_sync_orders(cli, capsys):
     run("deployable-tasks")
     assert calls == {"sync_crm_orders": 1, "sync_deployable_tasks": 0}
     assert "Synced 103 open orders" in capsys.readouterr().out
+
+
+def test_backfill_cli_exits_nonzero_when_incomplete(monkeypatch, capsys):
+    from app.services.sync import BackfillResult
+
+    monkeypatch.setattr(
+        app.cli,
+        "backfill_crm_orders",
+        lambda db, provider: BackfillResult(orders_imported=0, requests_updated=0, skipped_request_ids=[], complete=False),
+    )
+    monkeypatch.setattr(app.cli, "InHouseTaskSourceProvider", lambda settings: object())
+    monkeypatch.setattr(app.cli, "SessionLocal", _Session)
+    monkeypatch.setattr(sys, "argv", ["app.cli", "backfill-crm-orders"])
+
+    with pytest.raises(SystemExit) as excinfo:
+        app.cli.main()
+
+    assert excinfo.value.code == 1
+    assert "incomplete" in capsys.readouterr().out
+
+
+def test_backfill_cli_prints_summary(monkeypatch, capsys):
+    from app.services.sync import BackfillResult
+
+    monkeypatch.setattr(
+        app.cli,
+        "backfill_crm_orders",
+        lambda db, provider: BackfillResult(orders_imported=24, requests_updated=47, skipped_request_ids=[65], complete=True),
+    )
+    monkeypatch.setattr(app.cli, "InHouseTaskSourceProvider", lambda settings: object())
+    monkeypatch.setattr(app.cli, "SessionLocal", _Session)
+    monkeypatch.setattr(sys, "argv", ["app.cli", "backfill-crm-orders"])
+
+    app.cli.main()
+
+    assert capsys.readouterr().out.strip() == "Backfill: 24 orders imported, 47 requests updated, skipped: 65"

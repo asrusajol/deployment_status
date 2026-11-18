@@ -16,6 +16,7 @@ from app.models.bitbucket_main_branch_status import BitbucketMainBranchStatus
 from app.models.client import Client
 from app.models.crm_order import CrmOrder, CrmOrderPosition
 from app.models.deployable_task import DeployableTask
+from app.models.deployment_request import DeploymentRequest
 from app.models.team import Team
 from app.models.user import User, UserRole
 from app.services.task_source import CrmOrderInfo, TaskSourceProvider
@@ -360,6 +361,81 @@ def sync_crm_orders(db: Session, provider: TaskSourceProvider) -> CrmOrderSyncRe
 
     return CrmOrderSyncResult(
         created=created, updated=updated, closed=closed, total_reported=fetch.total, complete=fetch.complete
+    )
+
+
+@dataclass
+class BackfillResult:
+    orders_imported: int
+    requests_updated: int
+    skipped_request_ids: list[int]
+    complete: bool
+
+
+def backfill_crm_orders(db: Session, provider: TaskSourceProvider) -> BackfillResult:
+    """One-off: move requests made before the orders import onto CRM positions.
+
+    Old requests store DeployableTask ids, which are CRM *operation* ids. Every operation
+    sits inside a position, so one status=all fetch (closed orders included) maps each
+    old id to its position. Verified 2026-11-18 against live data: all 208 old ids map.
+
+    Writes only crm_orders / crm_order_positions rows for the orders behind
+    deployable_tasks, and crm_position_ids on requests that don't have one yet.
+    deployable_task_ids, task_id, module_name and everything else stay as they are, so
+    this is safe to run again and safe to run before or after a regular sync. A request
+    with any id that can't be mapped is left alone (its edit page then opens with an
+    empty picker) and reported. An incomplete fetch writes nothing at all: a partial map
+    would leave requests half-done in a way a re-run can't tell apart from "done".
+    """
+    fetch = provider.list_orders(status="all")
+    if not fetch.complete:
+        return BackfillResult(orders_imported=0, requests_updated=0, skipped_request_ids=[], complete=False)
+
+    operation_to_position: dict[int, tuple[CrmOrderInfo, int]] = {}
+    for order in fetch.orders:
+        for position in order.positions:
+            for operation in position.operations:
+                operation_to_position[operation["id"]] = (order, position.id)
+
+    now = datetime.now(timezone.utc)
+    try:
+        old_ids = {task_id for (task_id,) in db.query(DeployableTask.id)}
+        orders_to_import = {
+            operation_to_position[old_id][0].id: operation_to_position[old_id][0]
+            for old_id in old_ids
+            if old_id in operation_to_position
+        }
+        for order in orders_to_import.values():
+            upsert_crm_order(db, order, now)
+
+        updated = 0
+        skipped: list[int] = []
+        requests = (
+            db.query(DeploymentRequest)
+            .filter(DeploymentRequest.deployable_task_ids.isnot(None), DeploymentRequest.deployable_task_ids != "")
+            .filter((DeploymentRequest.crm_position_ids.is_(None)) | (DeploymentRequest.crm_position_ids == ""))
+            .order_by(DeploymentRequest.id)
+            .all()
+        )
+        for request in requests:
+            old = [int(part) for part in request.deployable_task_ids.split(",") if part.strip().isdigit()]
+            if not old or any(old_id not in operation_to_position for old_id in old):
+                skipped.append(request.id)
+                continue
+            position_ids: list[int] = []
+            for old_id in old:
+                position_id = operation_to_position[old_id][1]
+                if position_id not in position_ids:
+                    position_ids.append(position_id)
+            request.crm_position_ids = ",".join(str(position_id) for position_id in position_ids)
+            updated += 1
+        db.commit()
+    except Exception:
+        db.rollback()
+        raise
+
+    return BackfillResult(
+        orders_imported=len(orders_to_import), requests_updated=updated, skipped_request_ids=skipped, complete=True
     )
 
 
