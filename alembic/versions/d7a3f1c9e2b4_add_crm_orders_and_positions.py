@@ -55,6 +55,7 @@ def upgrade() -> None:
         sa.Column("status_plan", sa.String(length=50), nullable=True),
         sa.Column("operations", sa.JSON(), nullable=True),
         sa.Column("is_active", sa.Boolean(), nullable=False, server_default=sa.true()),
+        sa.Column("is_finished", sa.Boolean(), nullable=False, server_default=sa.false()),
         sa.Column("last_synced_at", sa.DateTime(), nullable=True),
         sa.ForeignKeyConstraint(["order_id"], ["crm_orders.id"]),
         sa.PrimaryKeyConstraint("id"),

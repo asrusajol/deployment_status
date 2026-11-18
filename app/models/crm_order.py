@@ -11,6 +11,12 @@ from app.database import Base
 # a filter anything relies on today (docs/superpowers/specs/2026-11-18-crm-orders-import-design.md).
 FINISHED_POSITION_STATUSES = ("CLOSED", "DELETED", "FINISHED")
 
+# Operation statuses that mean a step is done. The CRM leaves a finished position's own
+# status at PLANNED (seen live: PR-03457 / 10–60 all PLANNED, every step CLOSED/DELETED,
+# while PlanVisu shows them done) — so a position is finished when it has steps and every
+# one of them is in this set. See CrmOrderPosition.is_finished.
+FINISHED_OPERATION_STATUSES = ("CLOSED", "DELETED")
+
 
 class CrmOrder(Base):
     """One CRM production order (e.g. "PR-04100"), mirrored from /planvisu/orders/list.
@@ -66,6 +72,11 @@ class CrmOrderPosition(Base):
     # False once the position drops out of an order that is still open — kept, not
     # deleted, for the same reason orders are never deleted.
     is_active: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    # True when every operation is CLOSED/DELETED (FINISHED_OPERATION_STATUSES) — computed
+    # by the sync from `operations`, stored so the picker can filter in SQL on both
+    # Postgres and SQLite. A position with no operations is never "finished": there's no
+    # way to tell, and hiding real work is worse than showing a stale row.
+    is_finished: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     last_synced_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
 
     order = relationship("CrmOrder", back_populates="positions")

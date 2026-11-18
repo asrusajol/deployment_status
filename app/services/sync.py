@@ -14,7 +14,7 @@ from sqlalchemy.orm import Session
 
 from app.models.bitbucket_main_branch_status import BitbucketMainBranchStatus
 from app.models.client import Client
-from app.models.crm_order import CrmOrder, CrmOrderPosition
+from app.models.crm_order import FINISHED_OPERATION_STATUSES, CrmOrder, CrmOrderPosition
 from app.models.deployable_task import DeployableTask
 from app.models.deployment_request import DeploymentRequest
 from app.models.team import Team
@@ -317,6 +317,9 @@ def upsert_crm_order(db: Session, info: CrmOrderInfo, now: datetime) -> bool:
         position.status = position_info.status
         position.status_plan = position_info.status_plan
         position.operations = position_info.operations
+        position.is_finished = bool(position_info.operations) and all(
+            operation.get("status") in FINISHED_OPERATION_STATUSES for operation in position_info.operations
+        )
         position.is_active = True
         position.last_synced_at = now
     for dropped in existing.values():

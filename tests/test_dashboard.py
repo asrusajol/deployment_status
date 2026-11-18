@@ -84,6 +84,7 @@ def _add_position(
     order_closed=False,
     is_active=True,
     status="PLANNED",
+    is_finished=False,
 ):
     """Seed one CRM order position — what the Task ID picker offers since the switch to
     the /planvisu/orders/list import. Positions sharing a task_id share one CrmOrder
@@ -94,7 +95,9 @@ def _add_position(
         order = CrmOrder(id=1000 + len(orders), custom_id=task_id, customer_name=client_name, is_closed=order_closed)
         session.add(order)
         orders[task_id] = order
-    position = CrmOrderPosition(id=id, pos=pos, item_name=item_name, is_active=is_active, status=status)
+    position = CrmOrderPosition(
+        id=id, pos=pos, item_name=item_name, is_active=is_active, status=status, is_finished=is_finished
+    )
     order.positions.append(position)
     return position
 
@@ -681,6 +684,7 @@ def test_new_request_form_excludes_closed_orders_inactive_and_finished_positions
     _add_position(session, id=102, task_id="PR-GONE", client_name="CRM", is_active=False)
     _add_position(session, id=103, task_id="PR-FINISHED", client_name="CRM", status="CLOSED")
     _add_position(session, id=104, task_id="PR-NOSTATUS", client_name="CRM", status=None)
+    _add_position(session, id=105, task_id="PR-ALLOPSDONE", client_name="CRM", is_finished=True)
     session.commit()
     login_as(client, "rajib")
 
@@ -688,7 +692,7 @@ def test_new_request_form_excludes_closed_orders_inactive_and_finished_positions
 
     assert "PR-OPEN" in picker
     assert "PR-NOSTATUS" in picker  # a null status counts as open
-    for hidden in ("PR-CLOSED", "PR-GONE", "PR-FINISHED"):
+    for hidden in ("PR-CLOSED", "PR-GONE", "PR-FINISHED", "PR-ALLOPSDONE"):
         assert hidden not in picker
 
 

@@ -759,3 +759,31 @@ def test_backfill_only_imports_orders_behind_old_rows(db_session):
     backfill_crm_orders(db_session, FakeOrdersProvider(fetch))
 
     assert db_session.get(CrmOrder, 2) is None
+
+
+def test_sync_crm_orders_marks_position_finished_when_every_operation_is_closed_or_deleted(db_session):
+    # The CRM leaves a finished position's own status at PLANNED (seen live on PR-03457
+    # / 10–60); only its operations say it's done.
+    fetch = _fetch(
+        _order_info(
+            1,
+            positions=[
+                _position(10, "10", operations=[{"id": 1, "status": "CLOSED"}, {"id": 2, "status": "DELETED"}]),
+                _position(11, "20", operations=[{"id": 3, "status": "CLOSED"}, {"id": 4, "status": "IN_PRODUCTION"}]),
+                _position(12, "30", operations=[]),
+            ],
+        )
+    )
+    sync_crm_orders(db_session, FakeOrdersProvider(fetch))
+
+    assert db_session.get(CrmOrderPosition, 10).is_finished is True
+    assert db_session.get(CrmOrderPosition, 11).is_finished is False
+    assert db_session.get(CrmOrderPosition, 12).is_finished is False  # no operations: can't tell, keep it
+
+
+def test_sync_crm_orders_unfinishes_a_position_that_gets_new_work(db_session):
+    done = _order_info(1, positions=[_position(10, operations=[{"id": 1, "status": "CLOSED"}])])
+    sync_crm_orders(db_session, FakeOrdersProvider(_fetch(done)))
+    reopened = _order_info(1, positions=[_position(10, operations=[{"id": 1, "status": "CLOSED"}, {"id": 2, "status": "PLANNED"}])])
+    sync_crm_orders(db_session, FakeOrdersProvider(_fetch(reopened)))
+    assert db_session.get(CrmOrderPosition, 10).is_finished is False

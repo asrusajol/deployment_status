@@ -171,7 +171,12 @@ SQLAlchemy's generic `JSON` does.
 
 ### Picker and validation — `dashboard.py`, `request_form.html`, `request_edit.html`
 
-- Options: every **active position of an open order** whose `status` is not one of
+- **Finished positions are hidden** (found in the user's check, 2026-11-18): the CRM leaves a
+  finished position's own `status` at `PLANNED` (PR-03457 / 10–60). A position is
+  `is_finished` when it has operations and every one is `CLOSED` or `DELETED`; the sync
+  stores the flag. Live: hides 28 of 133 open-order positions; a position with no
+  operations stays visible.
+- Options: every **active, unfinished position of an open order** whose `status` is not one of
   `CLOSED`, `DELETED`, `FINISHED` (a null status counts as open), ordered by due date then
   order number. All 133 positions observed were `PLANNED` and one was null; the exclusion
   list is a safeguard *(my call)*. Label `PR-04105 / 10 — BaseVisu (SCT Technology GmbH)`, with `internal` when

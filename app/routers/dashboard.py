@@ -308,8 +308,9 @@ def sync_deployable_tasks_now(
 
 def pickable_positions_query(db: Session):
     """CRM positions the Task ID picker offers: active positions of open orders that
-    aren't explicitly finished (a null status counts as open — one live position has
-    none). Ordered by due date, undated last, then order number; the order is eager-loaded
+    aren't finished — every operation CLOSED/DELETED (is_finished, set by the sync), or
+    the position's own status in FINISHED_POSITION_STATUSES (a null status counts as
+    open). Ordered by due date, undated last, then order number; the order is eager-loaded
     because every option's label reads it."""
     return (
         db.query(CrmOrderPosition)
@@ -318,6 +319,7 @@ def pickable_positions_query(db: Session):
         .filter(
             CrmOrder.is_closed.is_(False),
             CrmOrderPosition.is_active.is_(True),
+            CrmOrderPosition.is_finished.is_(False),
             or_(CrmOrderPosition.status.is_(None), CrmOrderPosition.status.notin_(FINISHED_POSITION_STATUSES)),
         )
         .order_by(CrmOrderPosition.due_date.is_(None), CrmOrderPosition.due_date, CrmOrder.custom_id, CrmOrderPosition.pos)
