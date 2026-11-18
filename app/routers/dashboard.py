@@ -71,7 +71,7 @@ from app.services.dashboard import clients_with_deployments, current_deployment_
 from app.services import overview, request_query
 from app.services.export import rows_to_xlsx
 from app.services.release_tracker import current_version_for, record_client_deploy
-from app.services.sync import sync_deployable_tasks
+from app.services.sync import sync_crm_orders
 from app.services.task_source import InHouseTaskSourceProvider
 from app.static_version import STATIC_VERSION
 from app.ws import manager
@@ -284,7 +284,7 @@ def new_request_form(
     # sync_deployable_tasks_now() below — a plain query-string flash message rather than a
     # session-backed one, since there's nothing else on this page worth persisting further.
     synced = request.query_params.get("synced")
-    notice = f"Synced {synced} deployable task(s) from the CRM." if synced is not None else None
+    notice = f"Synced {synced} open orders from the CRM." if synced is not None else None
     error = request.query_params.get("sync_error")
     return templates.TemplateResponse(
         request, "request_form.html", _request_form_context(db, current_user, error=error, notice=notice)
@@ -297,18 +297,19 @@ def sync_deployable_tasks_now(
     current_user: User = Depends(require_login),
     settings: Settings = Depends(get_settings),
 ):
-    """Manual trigger for the same sync the `deployable-tasks` CLI command already runs
-    on its own 5-minute cron schedule (README.md) — lets someone pull in an order they
-    *just* created in the CRM immediately, instead of waiting for the next scheduled run.
+    """Manual trigger for the same sync the `sync-orders` CLI command runs on its own
+    5-minute cron schedule (README.md) — lets someone pull in an order they *just* created
+    in the CRM immediately, instead of waiting for the next scheduled run. The URL keeps
+    its old name so nothing bookmarked or scripted against it breaks.
     """
     try:
-        result = sync_deployable_tasks(db, InHouseTaskSourceProvider(settings))
+        result = sync_crm_orders(db, InHouseTaskSourceProvider(settings))
     except Exception as exc:
         return RedirectResponse(
             url=f"/requests/new?sync_error={quote(f'Could not sync from the CRM: {exc}')}",
             status_code=303,
         )
-    return RedirectResponse(url=f"/requests/new?synced={result.total}", status_code=303)
+    return RedirectResponse(url=f"/requests/new?synced={result.open_count}", status_code=303)
 
 
 def _parse_deployable_task_ids(raw: str | None) -> list[int]:

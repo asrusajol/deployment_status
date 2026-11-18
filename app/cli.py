@@ -2,6 +2,7 @@
 
 import argparse
 import getpass
+import sys
 
 from app.auth import hash_password
 from app.config import get_settings
@@ -15,6 +16,7 @@ from app.services.reports import users_by_team
 from app.services.sync import (
     sync_bitbucket_main_status,
     sync_clients,
+    sync_crm_orders,
     sync_deployable_tasks,
     sync_team_leads,
     sync_teams,
@@ -176,6 +178,25 @@ def cmd_deployable_tasks(_args: argparse.Namespace) -> None:
         db.close()
 
 
+def cmd_sync_orders(_args: argparse.Namespace) -> None:
+    # Meant to run every 5 minutes via cron (README "Keep crm_orders current"). Exits 1
+    # when the fetch came back short of the CRM's @total, so a cron log / MAILTO shows
+    # it — an incomplete run still updates what it saw but closes nothing.
+    settings = get_settings()
+    provider = InHouseTaskSourceProvider(settings)
+    db = SessionLocal()
+    try:
+        result = sync_crm_orders(db, provider)
+    finally:
+        db.close()
+    print(
+        f"Synced {result.open_count} open orders ({result.created} new, {result.updated} updated, "
+        f"{result.closed} closed) — API total {result.total_reported}, complete: {'yes' if result.complete else 'no'}"
+    )
+    if not result.complete:
+        sys.exit(1)
+
+
 def cmd_sync_bitbucket_main(_args: argparse.Namespace) -> None:
     # Meant to be run every 5 minutes via cron, same as deployable-tasks — see
     # README's crontab section. Refreshes the single cached row deploy_request()
@@ -266,11 +287,21 @@ def main() -> None:
     )
     users_by_team_parser.set_defaults(func=cmd_users_by_team)
 
+    sync_orders_parser = subparsers.add_parser(
+        "sync-orders",
+        help="Sync every open CRM order and its positions (the Task ID picker's source); every 5 min via cron",
+    )
+    sync_orders_parser.set_defaults(func=cmd_sync_orders)
+
+    # Deprecated alias: the live server's existing */5 crontab line calls this name, so it
+    # now runs the orders import instead of the old /get-orders one — the deploy doesn't
+    # depend on editing cron at the same moment. cmd_deployable_tasks() is kept (unwired)
+    # until deployable_tasks is dropped.
     deployable_tasks_parser = subparsers.add_parser(
         "deployable-tasks",
-        help="Sync deploy-test/deploy-live operations from the CRM and report what's ready to request",
+        help="Deprecated alias for sync-orders",
     )
-    deployable_tasks_parser.set_defaults(func=cmd_deployable_tasks)
+    deployable_tasks_parser.set_defaults(func=cmd_sync_orders)
 
     sync_bitbucket_main_parser = subparsers.add_parser(
         "sync-bitbucket-main",

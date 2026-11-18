@@ -704,16 +704,16 @@ def test_sync_deployable_tasks_now_shows_success_notice(web, monkeypatch):
     login_as(client, "rajib")
 
     class FakeResult:
-        total = 5
+        open_count = 5
 
-    monkeypatch.setattr("app.routers.dashboard.sync_deployable_tasks", lambda db, provider: FakeResult())
+    monkeypatch.setattr("app.routers.dashboard.sync_crm_orders", lambda db, provider: FakeResult())
 
     response = client.post("/requests/new/sync-deployable-tasks", follow_redirects=False)
 
     assert response.status_code == 303
     assert response.headers["location"] == "/requests/new?synced=5"
     follow_up = client.get(response.headers["location"])
-    assert "Synced 5 deployable task(s) from the CRM." in follow_up.text
+    assert "Synced 5 open orders from the CRM." in follow_up.text
 
 
 def test_sync_deployable_tasks_now_shows_error_on_failure(web, monkeypatch):
@@ -725,7 +725,7 @@ def test_sync_deployable_tasks_now_shows_error_on_failure(web, monkeypatch):
     def _raise(db, provider):
         raise RuntimeError("connection refused")
 
-    monkeypatch.setattr("app.routers.dashboard.sync_deployable_tasks", _raise)
+    monkeypatch.setattr("app.routers.dashboard.sync_crm_orders", _raise)
 
     response = client.post("/requests/new/sync-deployable-tasks", follow_redirects=False)
 
