@@ -374,7 +374,7 @@ def test_post_edit_on_in_progress_standard_request_by_admin_is_403(web):
     response = client.post(
         f"/requests/{request.id}/edit",
         data={
-            "deployable_task_ids": "1",
+            "crm_position_ids": "1",
             "client_id": "1",
             "environment": "live",
             "git_branch": "release/v13",

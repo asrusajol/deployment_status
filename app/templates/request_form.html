@@ -53,12 +53,11 @@
         placeholder="Type to search currently-planned tasks…"
       >
       <datalist id="deployable_tasks_list">
-        {% for task in deployable_tasks %}
+        {% for position in positions %}
           <option
-            data-id="{{ task.id }}"
-            data-client-name="{{ task.client_name or '' }}"
-            data-target="{{ task.target }}"
-            value="{{ task.task_id }} — {{ task.item_name or "?" }} ({{ task.client_name or "internal" }}, {{ task.target | capitalize }})"
+            data-id="{{ position.id }}"
+            data-client-name="{{ position.client_name or '' }}"
+            value="{{ position.label }}"
           ></option>
         {% endfor %}
       </datalist>
@@ -66,14 +65,15 @@
         deployed together as a single request.</p>
       <ul id="selected_tasks" class="selected-tasks"></ul>
       <p id="task_select_error" class="error-inline" hidden></p>
-      <!-- The real submitted value — a comma-separated list of DeployableTask ids, built
+      <!-- The real submitted value — a comma-separated list of CRM position ids, built
            entirely by the script below as tasks are added/removed; never typed directly.
            A typo or a made-up task can't be submitted even though the visible search box
-           is free text. Server-side re-checks every id against deployable_tasks too —
-           the datalist/JS here is a convenience, not the actual constraint. -->
-      <input type="hidden" id="deployable_task_ids" name="deployable_task_ids">
-      {% if not deployable_tasks %}
-        <p class="hint">No currently-planned deploy tasks found — try "Sync Tasks Now" above.</p>
+           is free text. Server-side re-checks every id against the open positions too —
+           the datalist/JS here is a convenience, not the actual constraint. (The element
+           id keeps its old name: the script below keys on it.) -->
+      <input type="hidden" id="deployable_task_ids" name="crm_position_ids">
+      {% if not positions %}
+        <p class="hint">No open CRM orders found — try "Sync Tasks Now" above.</p>
       {% endif %}
     </div>
 
@@ -271,9 +271,9 @@
       var selectedTasksList = document.getElementById("selected_tasks");
       var errorEl = document.getElementById("task_select_error");
 
-      // {id, clientName, target, label} per task added, in the order they were added —
-      // the first task added drives the Client/System auto-fill (see applyClientAndSystem
-      // below); every task after that must share its clientName, or addTask() rejects it.
+      // {id, clientName, label} per task added, in the order they were added — the first
+      // task added drives the Client auto-fill (see applyClient below); every task after
+      // that must share its clientName, or addTask() rejects it.
       var selectedTasks = [];
 
       function showError(message) {
@@ -337,13 +337,10 @@
       environmentSelect.addEventListener("change", updateServerUrlOptions);
 
       // Convenience auto-fill, not a hard link: adding the first Task ID pre-fills Client
-      // and System from that deployable task's own data, but both stay fully editable
-      // afterwards (the requester's own selection always wins at submit time).
-      function applyClientAndSystem(task) {
-        if (task.target) {
-          environmentSelect.value = task.target;
-        }
-
+      // from that position's order, but it stays fully editable afterwards (the
+      // requester's own selection always wins at submit time). System is never pre-filled:
+      // a CRM position doesn't say Test or Live, so the requester always picks it.
+      function applyClient(task) {
         if (task.clientName) {
           var matched = false;
           for (var i = 0; i < clientSelect.options.length; i++) {
@@ -397,15 +394,12 @@
         var task = {
           id: id,
           clientName: option.getAttribute("data-client-name") || "",
-          target: option.getAttribute("data-target") || "",
           label: option.value,
         };
 
-        // The whole point of this feature: multiple orders can be deployed together,
-        // but only if they're all for the same client AND the same system (test/live) —
-        // a request has exactly one System field, so mixing a Test order with a Live one
-        // would silently deploy one of them to the wrong system (see create_request()'s
-        // server-side backstop of this same rule in app/routers/dashboard.py).
+        // Multiple positions can be deployed together, but only if they're all for the
+        // same client (see _validate_standard_request_fields()'s server-side backstop of
+        // this same rule in app/routers/dashboard.py).
         if (selectedTasks.length > 0 && selectedTasks[0].clientName !== task.clientName) {
           showError(
             "All selected Task IDs must belong to the same client — remove the other "
@@ -414,18 +408,11 @@
           );
           return;
         }
-        if (selectedTasks.length > 0 && selectedTasks[0].target !== task.target) {
-          showError(
-            "All selected Task IDs must be for the same system — this request is already "
-            + "using " + selectedTasks[0].target + ", remove the other task(s) first to switch."
-          );
-          return;
-        }
 
         clearError();
         selectedTasks.push(task);
         if (selectedTasks.length === 1) {
-          applyClientAndSystem(task);
+          applyClient(task);
         }
         renderSelectedTasks();
         searchInput.value = "";
