@@ -677,3 +677,23 @@ def test_list_orders_treats_an_empty_total_as_incomplete():
     fetch = _make_provider(_orders_handler({}, 0, [])).list_orders()
     assert fetch.orders == []
     assert fetch.complete is False
+
+
+def test_list_orders_is_incomplete_when_an_order_appears_mid_list_during_the_run(monkeypatch):
+    # Reviewer repro: list [10, 8, 6, 4], @total 4. After page 1, order 7 is reopened and
+    # lands mid-list, pushing 4 off the last page. Counting alone reaches 4 ([10, 8, 7, 6])
+    # and would call it complete — and the sync would then close order 4, which is open.
+    monkeypatch.setattr("app.services.task_source.ORDERS_PAGE_SIZE", 2)
+    state = {"calls": 0}
+
+    def handler(request):
+        if request.url.path == "/api/login":
+            return httpx.Response(200, json={"token": "1|t"})
+        state["calls"] += 1
+        listing, total = ([10, 8, 6, 4], 4) if state["calls"] == 1 else ([10, 8, 7, 6, 4], 5)
+        skip = int(request.url.params["skip"])
+        rows = [_order_row(i) for i in listing[skip : skip + 2]]
+        return httpx.Response(200, json={"value": rows, "@count": total, "@total": total})
+
+    fetch = _make_provider(handler).list_orders()
+    assert fetch.complete is False

@@ -262,8 +262,9 @@ Its order is closed, but already-stored picks are accepted (see Validation).
 
 **Live server — to do at deploy time**
 1. Back up the database (`pg_dump`). The migration is add-only, but this is cheap insurance.
-2. Deploy the code and run `alembic upgrade head`. It creates `crm_orders` and
-   `crm_order_positions` and adds `deployment_requests.crm_position_ids`.
+2. Run `alembic upgrade head` **before** restarting the app on the new code (the new
+   code needs the tables; the old code ignores them), then restart. It creates
+   `crm_orders` and `crm_order_positions` and adds `deployment_requests.crm_position_ids`.
 3. Add `TASK_API_PLANT_ID=1` to the server's `.env` (optional: 1 is the default).
 4. Run `python -m app.cli sync-orders` once by hand. Check that the open count equals
    PlanVisu's "Orders(N)" and the output says `complete: yes`.

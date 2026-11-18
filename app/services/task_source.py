@@ -600,6 +600,7 @@ class InHouseTaskSourceProvider:
         """
         seen: dict[int, CrmOrderInfo | None] = {}
         total = 0
+        totals_agree = True
         skip = 0
         calls = 0
         max_calls = None
@@ -618,9 +619,16 @@ class InHouseTaskSourceProvider:
             )
             calls += 1
             payload = response.json()
+            page_total = int(payload.get("@total") or 0)
             if max_calls is None:
-                total = int(payload.get("@total") or 0)
+                total = page_total
                 max_calls = total // ORDERS_PAGE_SIZE + 5
+            elif page_total != total:
+                # The list changed under us (an order created, reopened or closed). Any
+                # row inserted mid-list pushes a real row past the page we'd stop on, so
+                # the count alone can't prove nothing was missed: report incomplete and
+                # let the next run (5 minutes later) close what's really gone.
+                totals_agree = False
             page = payload.get("value") or []
             for row in page:
                 if row["id"] in seen:
@@ -632,10 +640,12 @@ class InHouseTaskSourceProvider:
                     seen[row["id"]] = None
                 else:
                     seen[row["id"]] = _order_info(row)
-            if not page or len(seen) >= total or calls >= max_calls:
+            # Stop on a short page (the end of the list), not on reaching the count — a
+            # row pushed down by a mid-run insert is still on the next page.
+            if len(page) < ORDERS_PAGE_SIZE or calls >= max_calls:
                 break
             skip += ORDERS_PAGE_SIZE
 
         orders = [order for order in seen.values() if order is not None]
         # total == 0 is never "complete": see test_list_orders_treats_an_empty_total_as_incomplete.
-        return OrdersFetch(orders=orders, total=total, complete=total > 0 and len(seen) >= total)
+        return OrdersFetch(orders=orders, total=total, complete=total > 0 and totals_agree and len(seen) >= total)

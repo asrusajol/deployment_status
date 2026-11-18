@@ -438,10 +438,14 @@ is dropped in a later release.
 
 1. Back up the database (`pg_dump`). The migration only adds tables and a column, but
    this is cheap insurance.
-2. Deploy the code and run `alembic upgrade head` (revision `d7a3f1c9e2b4`: creates
-   `crm_orders`, `crm_order_positions`, adds `deployment_requests.crm_position_ids`).
+2. Check the live schema is on `c6f2a9d4e1b7` (`alembic current`). Then run `alembic
+   upgrade head` **before** restarting the app (revision `d7a3f1c9e2b4`: creates
+   `crm_orders`, `crm_order_positions`, adds `deployment_requests.crm_position_ids`). The
+   old code ignores the new tables, but the new code needs them — restarting first gives
+   500s on `/requests/new` until the migration runs. Then restart the app.
 3. Optional: add `TASK_API_PLANT_ID=1` to `.env` (1 is the default).
-4. Run `python -m app.cli sync-orders` once. Check the open count equals PlanVisu's
+4. Straight after the restart, run `python -m app.cli sync-orders` once (until it runs,
+   the Task ID picker is empty). Check the open count equals PlanVisu's
    "Orders(N)" and the output says `complete: yes`.
 5. Run `python -m app.cli backfill-crm-orders` once. It maps requests made before this
    change onto their CRM positions (fills only the new `crm_position_ids` column; nothing
