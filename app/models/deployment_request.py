@@ -125,6 +125,12 @@ class DeploymentRequest(Base):
     # same as task_id/module_name; not itself validated against DeployableTask at the DB
     # level, since a stale/re-synced id here should never break loading the request.
     deployable_task_ids: Mapped[str | None] = mapped_column(String(500), nullable=True)
+    # Comma-joined CrmOrderPosition.id values — the picker's selection since the switch to
+    # the /planvisu/orders/list import. Replaces deployable_task_ids for every request:
+    # new ones write only this, old ones get it from the one-off `backfill-crm-orders`
+    # command. A separate column (not a reuse of deployable_task_ids) because operation
+    # ids and position ids overlap numerically, so one column couldn't tell them apart.
+    crm_position_ids: Mapped[str | None] = mapped_column(String(500), nullable=True)
     client_id: Mapped[int | None] = mapped_column(ForeignKey("clients.id"), nullable=True)
     # Freeform: the older intake skill fills this with things like "CRM Live"; for a
     # `test_local` request it holds the target host (e.g. "crm.test.local") instead.
