@@ -79,18 +79,15 @@ forced to `/change-password` before you can do anything else (see below).
   screen, since it's built from the same filtered query, not a separate "export
   everything" path.
 - **`/requests/new`** — submit a deployment request:
-  - **Task ID** — type-to-search over currently-PLANNED tasks from `deployable_tasks`
-    (kept fresh by the `deployable-tasks` sync below), not free text; add one or more.
-    Multiple orders can be combined into a single request — a single deployment often
-    ships several orders at once — but only if they're all for the **same client** and
-    the **same system** (Test/Live); a request has exactly one System field, so an order
-    already synced as Test can't be combined with the same client's Live order (a real
-    bug that came up: two `deployable_tasks` rows can share one Task ID but differ only
-    by target). Picking a mismatched task is rejected client-side (and re-checked
-    server-side in `create_request()`). The combined Task IDs are stored as one
-    comma-joined string on the request (e.g. `"PR-03045, PR-03046"`). Adding the first
-    task auto-fills Client and System from that task's own data, but both stay
-    editable — the requester's own selection always wins at submit time, not the task's.
+  - **Task ID** — type-to-search over the **positions of every open CRM order** (all
+    teams), shown as `PR-04105 / 10 — BaseVisu (SCT Technology GmbH)` and kept fresh by
+    the `sync-orders` sync below — not free text; add one or more. Multiple positions can
+    be combined into a single request, but only if they're all for the **same client**
+    (rejected client-side and re-checked server-side). There is no Test/Live rule: a CRM
+    position doesn't say which system it's for, so the requester picks System. The
+    combined Task IDs and modules are stored as comma-joined strings on the request
+    (e.g. `"PR-03045, PR-03046"`). Adding the first task auto-fills Client (still
+    editable); System is never pre-filled.
   - Client (dropdown of existing `clients`, or type a new name inline), System, git
     branch, commit hash, and version are all required. Changes description is optional.
   - **Requested by** is the logged-in user — not a field you fill in.
@@ -280,16 +277,16 @@ docker compose exec app python -m app.cli create-admin <username> --username <us
 
 See "Logging in for the first time" above for what `create-admin` actually does.
 
-### 5. Keep `deployable_tasks` current
+### 5. Keep `crm_orders` current
 
-The `deployable-tasks` sync (see "Listing currently-planned deploy operations" below) has
-to run on a schedule for Task ID search to stay useful — it's not triggered by anything in
-the web app itself. Add the cron job from that section on the host (or in a sidecar
+The `sync-orders` sync (see "Importing open CRM orders" below) has to run on a schedule
+for Task ID search to stay useful — the web app's "Sync Tasks Now" button only triggers
+it on demand. Add the cron job from that section on the host (or in a sidecar
 container), pointed at this same `.env`.
 
 ### 6. Keep the roster (users/teams/clients) current
 
-Unlike `deployable-tasks`/`sync-bitbucket-main` above, roster data (employees, teams,
+Unlike `sync-orders`/`sync-bitbucket-main` above, roster data (employees, teams,
 customers) doesn't need 5-minute freshness — the CRM's customer/team/employee lists
 barely change intraday. Run `sync-roster` (chains `sync-teams` -> `sync-users` ->
 `sync-clients` — see "Importing data from the CRM API" below) once a day instead, e.g.
@@ -405,30 +402,57 @@ if you want this populated on a fresh database — a lead whose team hasn't been
 is skipped rather than left half-wired, same as the "no matching Machines record" case
 above.
 
-## Listing currently-planned deploy operations
+## Importing open CRM orders
 
 ```bash
 source .venv/bin/activate
-python -m app.cli deployable-tasks
+python -m app.cli sync-orders
 ```
 
-Pulls `/get-orders`, scoped to this team's hall + machine group, and matches operations by
-name (`"Deployment Test system"` / `"Deployment Live System"` — `pos` codes shift between
-orders so they're not used for matching), keeping only rows whose own `status_plan` is
-`PLANNED`. This is a flat list of currently-planned deploy operations — there's no
-QA-gate/readiness signal here (the endpoint doesn't return the preceding QA operation at
-all), so unlike the earlier design this doesn't flag which ones are actually unblocked.
+Pages `GET /api/planvisu/orders/list?status=active&plantId=…` 40 at a time (the same
+call the CRM's own PlanVisu "Orders" grid makes) until it has seen the API's `@total`,
+and upserts every open order — **every team's** — with all its positions (and their
+operations, as JSON) into `crm_orders` / `crm_order_positions`. Orders we hold that are
+no longer in the CRM's open list are **marked closed, never deleted** — but only when
+the fetch was complete; a run cut short by a timeout or error updates what it saw and
+closes nothing. It prints e.g.
 
-This is meant to be **run frequently** (e.g. every 5 minutes) so the list stays current.
-Schedule it with cron:
+```
+Synced 103 open orders (4 new, 99 updated, 0 closed) — API total 103, complete: yes
+```
+
+and exits 1 when `complete: no`. The open count should match PlanVisu's "Orders(N)".
+
+This is meant to be **run frequently** (every 5 minutes). Schedule it with cron:
 
 ```cron
-*/5 * * * * cd /path/to/Deployment_status && .venv/bin/python -m app.cli deployable-tasks >> /var/log/deployable-tasks.log 2>&1
+*/5 * * * * cd /path/to/Deployment_status && .venv/bin/python -m app.cli sync-orders >> /var/log/sync-orders.log 2>&1
 ```
 
-This deliberately only *flags* what's planned — it doesn't auto-create a
-`DeploymentRequest`. A developer/DevOps still submits the request explicitly, referencing
-the order's `custom_id` as the Task ID, same as everywhere else in this tool.
+`deployable-tasks` is kept as a **deprecated alias** of `sync-orders`, so an existing
+`*/5 … deployable-tasks` crontab line keeps working; switch it to `sync-orders` when
+convenient. The old `deployable_tasks` table is no longer written or read by the app and
+is dropped in a later release.
+
+### Deploying the orders import (one time, per server)
+
+1. Back up the database (`pg_dump`). The migration only adds tables and a column, but
+   this is cheap insurance.
+2. Deploy the code and run `alembic upgrade head` (revision `d7a3f1c9e2b4`: creates
+   `crm_orders`, `crm_order_positions`, adds `deployment_requests.crm_position_ids`).
+3. Optional: add `TASK_API_PLANT_ID=1` to `.env` (1 is the default).
+4. Run `python -m app.cli sync-orders` once. Check the open count equals PlanVisu's
+   "Orders(N)" and the output says `complete: yes`.
+5. Run `python -m app.cli backfill-crm-orders` once. It maps requests made before this
+   change onto their CRM positions (fills only the new `crm_position_ids` column; nothing
+   else on a request changes) and prints `Backfill: N orders imported, M requests
+   updated, skipped: …`. Safe to re-run. Spot-check by editing a still-editable old
+   request: its Task ID should already be selected.
+6. Cron: the existing `deployable-tasks` line keeps working (alias). Switch it to the
+   `sync-orders` line above any time. `sync-bitbucket-main` and `sync-roster` are
+   unchanged.
+7. Rollback: revert the code. The new tables and column can stay; the old code ignores
+   them, and the old cron line then runs the old `/get-orders` sync again.
 
 ## Syncing shopfloor-suite's main-branch release status
 
@@ -443,7 +467,7 @@ Release Tracker tab reads this cached row (not live from Bitbucket) when a Stand
 Deployment request is marked deployed.
 
 This is also meant to be **run frequently** (e.g. every 5 minutes) so the cache stays
-current. Schedule it with cron, alongside the `deployable-tasks` entry above:
+current. Schedule it with cron, alongside the `sync-orders` entry above:
 
 ```cron
 */5 * * * * cd /path/to/Deployment_status && .venv/bin/python -m app.cli sync-bitbucket-main >> /var/log/bitbucket-main-sync.log 2>&1
@@ -460,17 +484,19 @@ app/
                  require_login/require_admin/require_approver dependencies every
                  protected route uses
   cli.py         Operational commands: sync-users, sync-teams, sync-clients, sync-roster, users-by-team,
-                 deployable-tasks, create-admin (bootstraps the first admin)
+                 sync-orders (alias: deployable-tasks), backfill-crm-orders, create-admin
+                 (bootstraps the first admin)
   config.py      Settings, loaded from .env
   database.py    SQLAlchemy engine/session setup
-  models/        SQLAlchemy models (User, Team, Client, DeployableTask, DeploymentRequest,
+  models/        SQLAlchemy models (User, Team, Client, CrmOrder/CrmOrderPosition, DeployableTask
+                 (legacy, frozen), DeploymentRequest,
                  Approval, DeploymentExecution, AuditLog — see project_plan.md Section 5)
   services/
     task_source.py   Adapter to the in-house CRM API (login, OData pagination,
                       take/skip pagination, list_users(), list_teams(), list_team_leads(),
-                      list_deployable_tasks() — Section 6)
+                      list_orders() for /planvisu/orders/list — Section 6)
     sync.py           Upserts CRM data into local tables, incl. supervisor -> team_lead
-                      promotion and deployable-task upserts
+                      promotion, sync_crm_orders() and the one-off backfill_crm_orders()
     reports.py        Read-only queries, e.g. users_by_team()
     dashboard.py      current_deployment_status() — the query behind /dashboard
   routers/
@@ -509,12 +535,10 @@ docker-compose.yml  Postgres + app container, local dev and production alike (se
 - Two separate path roots on the same host: auth/REST lives under `{base_url}` (e.g.
   `/api/login`), but OData endpoints live at the domain root, one level up
   (`/odata/...`, not `/api/odata/...`).
-- A third pagination style: `/planvisu/orders/list` is plain REST under `{base_url}`
-  (like `/login`), but uses `take`/`skip` query params — not OData's `$top`/`$skip`, and
-  not any of the more common names (`page`, `offset`, `limit`) either. Confirmed by
-  testing directly against the real endpoint; see `_rest_get_all()` in `task_source.py`.
-  (No longer used by `list_deployable_tasks()`, which now uses `/get-orders` instead —
-  see below — but kept in case another endpoint needs it.)
+- A third pagination style: `/planvisu/orders/list` (used by `list_orders()`) is plain
+  REST under `{base_url}` (like `/login`) with `top`/`skip` (no `$`) and the total in
+  `@total`. An earlier version of it only honoured `take`/`skip`; re-checked 2026-11-18,
+  `top` works and is what PlanVisu itself sends (40 per page).
 - A fourth pagination style: `/get-orders` (used by `list_deployable_tasks()`) is under
   `{base_url}` like `/login`, but takes OData-style `$top`/`$skip` params like the
   domain-root endpoints do — see `_rest_odata_get_all()` in `task_source.py`.
@@ -542,17 +566,18 @@ docker-compose.yml  Postgres + app container, local dev and production alike (se
 - [x] `list_user_contacts()` via `/odata/Users` (unfiltered) — backfills email/username
       for every user, not just supervisors
 - [x] `list_clients()` / `sync-clients` via `/odata/Customers`
-- [x] `list_deployable_tasks()` / `deployable-tasks` via `/get-orders` — lists currently
-      PLANNED "Deployment Test/Live system" operations (no QA-gate/readiness signal)
+- [x] `list_orders()` / `sync-orders` via `/planvisu/orders/list` — every open order (all
+      teams) with its positions; closes orders missing from a complete fetch. Replaced
+      `list_deployable_tasks()` / `/get-orders` (kept, unused, until the table is dropped)
 - [ ] `get_task()` (single-order lookup) — waiting on endpoint details
 - [x] Request form, approval queue (Phase 1) — server-rendered web UI, no separate
       frontend build; see "Using the web UI" above
 - [x] Live deployment-status dashboard per client/system (branch, commit, who/when),
       plus a full filterable `/dashboard/history` audit trail and an Excel (`.xlsx`)
       export of either view's current filter
-- [x] Task ID sourced from `deployable_tasks` (type-to-search, constrained to a real
-      task both client- and server-side — not free text), with support for combining
-      multiple same-client orders into one request — see "Using the web UI" above
+- [x] Task ID sourced from CRM order positions (type-to-search, constrained to a real
+      open position both client- and server-side — not free text), with support for
+      combining multiple same-client positions into one request — see "Using the web UI"
 - [x] Login (session cookie, bcrypt password hashes), forced password change on first
       login, self-service change-password, admin-only user management (`/admin/users`)
       to grant/reset access and assign roles, `create-admin` CLI to bootstrap the first

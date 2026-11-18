@@ -118,10 +118,10 @@ class DeploymentRequest(Base):
     # app/routers/dashboard.py). Only ever set for `standard` requests — db_dump_restore
     # and test_local aren't sourced from deployable_tasks at all.
     module_name: Mapped[str | None] = mapped_column(String(255), nullable=True)
-    # Comma-joined DeployableTask.id values behind task_id/module_name above — the actual
-    # FK-ish selection, kept only so the edit form (app/routers/dashboard.py's edit_request)
-    # can reopen the Task ID picker pre-loaded with the exact original selection instead of
-    # making the requester re-search from scratch. Only ever set for `standard` requests,
+    # LEGACY: comma-joined DeployableTask.id (CRM operation) values for requests made
+    # before the orders import. No longer written or read by the app — crm_position_ids
+    # below replaced it, filled for these old requests by `backfill-crm-orders`. Kept
+    # until the deployable_tasks table is dropped. Only ever set for `standard` requests,
     # same as task_id/module_name; not itself validated against DeployableTask at the DB
     # level, since a stale/re-synced id here should never break loading the request.
     deployable_task_ids: Mapped[str | None] = mapped_column(String(500), nullable=True)
