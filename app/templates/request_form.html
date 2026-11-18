@@ -30,14 +30,14 @@
 
   <section id="tab-standard" class="tab-panel">
   <div class="field-label-row sync-tasks-bar">
-    <p class="hint">Currently-planned tasks sync from the CRM automatically every 5 minutes.</p>
+    <p class="hint">Open CRM orders sync automatically every 5 minutes.</p>
     <!-- Deliberately a sibling of, not nested inside, the request form below — HTML
          doesn't allow nested <form> elements, and a nested one here would silently
          submit the *outer* form instead (a real bug caught while building this: the
          page's client-side "select at least one Task ID" validation fired on every
          click of this button, because that's exactly what was happening). -->
     <form method="post" action="/requests/new/sync-deployable-tasks" class="inline-form">
-      <button type="submit" title="Pull the latest currently-planned orders from the CRM right now, instead of waiting for the automatic 5-minute sync">
+      <button type="submit" title="Pull the latest open orders from the CRM right now, instead of waiting for the automatic 5-minute sync">
         Sync Tasks Now
       </button>
     </form>
@@ -50,7 +50,7 @@
         id="deployable_task_search"
         list="deployable_tasks_list"
         autocomplete="off"
-        placeholder="Type to search currently-planned tasks…"
+        placeholder="Type to search open CRM orders…"
       >
       <datalist id="deployable_tasks_list">
         {% for position in positions %}
@@ -99,7 +99,7 @@
             <option value="{{ env.value }}">{{ env.value | capitalize }}</option>
           {% endfor %}
         </select>
-        <p class="hint">Pre-fills from the selected Task ID above, but you can change it.</p>
+        <p class="hint">Choose Test or Live yourself — a CRM task doesn't say which system it's for.</p>
       </div>
     </div>
 

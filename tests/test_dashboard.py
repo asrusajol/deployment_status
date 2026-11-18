@@ -3473,3 +3473,19 @@ def test_status_is_the_reference_tag_with_its_icon(web):
     assert "st-positive" in status
     assert "&#xE1AB;" in status
     assert "rail-dot" not in row
+
+
+def test_new_request_form_system_hint_does_not_promise_a_prefill(web):
+    # System is never pre-filled from a Task ID any more (a CRM position doesn't say Test
+    # or Live), so the hint under it must not claim it is.
+    client, session = web
+    make_user(session, id=1, name="Rajib Ahamad", username="rajib", password=DEFAULT_TEST_PASSWORD)
+    session.commit()
+    login_as(client, "rajib")
+
+    html = client.get("/requests/new").text
+    system_field = re.search(r'<select[^>]*id="environment".*?</div>', html, re.S).group(0)
+
+    assert "Pre-fills from the selected Task ID" not in system_field
+    assert "Choose Test or Live yourself" in system_field
+    assert "Type to search open CRM orders" in html
