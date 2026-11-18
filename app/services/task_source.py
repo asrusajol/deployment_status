@@ -124,6 +124,98 @@ class DeployableTaskInfo:
     due_date: str | None  # prodOrderPos.due_date, for context/sorting
 
 
+# /planvisu/orders/list returns 40 orders per page in the CRM's own PlanVisu grid; we ask
+# for the same so a run looks like someone scrolling that grid.
+ORDERS_PAGE_SIZE = 40
+
+
+@dataclass
+class CrmPositionInfo:
+    id: int  # the CRM's position id — CrmOrderPosition's PK
+    pos: str  # position number within the order, e.g. "10"
+    item_crm_id: int | None
+    item_custom_id: str | None
+    item_name: str | None  # the module, e.g. "BaseVisu"
+    quantity: int | None
+    due_date: str | None
+    status: str | None
+    status_plan: str | None
+    # Each operation flattened to the fields worth keeping: id, pos, name, status, start,
+    # end, machine_custom_id, machine_name, machine_group_name.
+    operations: list[dict]
+
+
+@dataclass
+class CrmOrderInfo:
+    id: int  # the CRM's order id — CrmOrder's PK
+    custom_id: str  # "PR-04100" — NOT unique across orders
+    name: str | None
+    is_closed: bool
+    customer_crm_id: int | None
+    customer_name: str | None
+    source_type: str | None
+    source_id: int | None
+    positions: list[CrmPositionInfo]
+
+
+@dataclass
+class OrdersFetch:
+    orders: list[CrmOrderInfo]
+    total: int  # the API's own @total on the first page
+    # True only when every one of `total` orders was seen. sync_crm_orders() closes
+    # missing orders only on a complete fetch, so a cut-short run can never close an
+    # order that is still open.
+    complete: bool
+
+
+def _flatten_operation(op: dict) -> dict:
+    machine = op.get("machine") or {}
+    group = machine.get("machineGroup") or {}
+    return {
+        "id": op["id"],
+        "pos": op.get("pos"),
+        "name": op.get("name"),
+        "status": op.get("status"),
+        "start": op.get("start"),
+        "end": op.get("end"),
+        "machine_custom_id": machine.get("custom_id"),
+        "machine_name": machine.get("name"),
+        "machine_group_name": group.get("name"),
+    }
+
+
+def _order_info(row: dict) -> CrmOrderInfo:
+    customer = row.get("customer") or {}
+    positions = []
+    for position in row.get("positions") or []:
+        item = position.get("item") or {}
+        positions.append(
+            CrmPositionInfo(
+                id=position["id"],
+                pos=str(position["pos"]),
+                item_crm_id=item.get("id"),
+                item_custom_id=item.get("custom_id"),
+                item_name=item.get("name"),
+                quantity=position.get("quantity"),
+                due_date=position.get("due_date"),
+                status=position.get("status"),
+                status_plan=position.get("status_plan"),
+                operations=[_flatten_operation(op) for op in position.get("operations") or []],
+            )
+        )
+    return CrmOrderInfo(
+        id=row["id"],
+        custom_id=str(row["custom_id"]),
+        name=row.get("name"),
+        is_closed=bool(row.get("is_closed")),
+        customer_crm_id=customer.get("id"),
+        customer_name=customer.get("name"),
+        source_type=row.get("source_type"),
+        source_id=row.get("source_id"),
+        positions=positions,
+    )
+
+
 class TaskSourceProvider(Protocol):
     def get_task(self, task_id: str) -> TaskInfo | None: ...
 
@@ -140,6 +232,8 @@ class TaskSourceProvider(Protocol):
     def list_user_contacts(self) -> list[UserContactInfo]: ...
 
     def list_deployable_tasks(self) -> list[DeployableTaskInfo]: ...
+
+    def list_orders(self, status: str = "active") -> OrdersFetch: ...
 
 
 def _extract_token(payload: dict) -> str:
@@ -169,11 +263,12 @@ class InHouseTaskSourceProvider:
     _odata_get_all() builds an absolute URL for that reason instead of a relative
     path — httpx uses an absolute URL as-is and ignores the client's base_url.
 
-    A third, unrelated pagination style shows up in /planvisu/orders/list: not OData at
-    all, plain `take`/`skip` query params, under the same {base_url} REST root as /login
-    (confirmed empirically — `page`/`offset`/other common names are silently ignored by
-    this endpoint, only take+skip works). This is no longer used by list_deployable_tasks()
-    (see below) but _rest_get_all() is kept in case another endpoint needs it.
+    A third pagination style is /planvisu/orders/list, used by list_orders(): plain `top`/
+    `skip` (no `$`), under the same {base_url} REST root as /login, with the total in
+    `@total`. An earlier version of this endpoint was found to honour only `take`/`skip`;
+    re-checked 2026-11-18 against the live CRM, `top=10` returns 10 rows and `top=100`
+    returns them all, so `top` is what PlanVisu itself sends and what we send.
+    _rest_get_all() (take/skip) is kept for reference only — nothing calls it.
 
     A fourth style is used by /get-orders (used by list_deployable_tasks()): OData-style
     `$top`/`$skip`/`$orderby` params, but under {base_url} (like /login), not the domain
@@ -196,8 +291,11 @@ class InHouseTaskSourceProvider:
         self._ignore_permissions = settings.task_api_ignore_permissions
         self._deployable_hall_id = settings.task_api_deployable_hall_id
         self._deployable_machine_group_id = settings.task_api_deployable_machine_group_id
+        self._plant_id = settings.task_api_plant_id
         base_url = settings.task_api_base_url.rstrip("/")
-        self._client = client or httpx.Client(base_url=base_url, timeout=10.0)
+        # 30 s, not 10: a /planvisu/orders/list page carries every position and operation
+        # of 40 orders, noticeably heavier than the OData feeds this client was sized for.
+        self._client = client or httpx.Client(base_url=base_url, timeout=30.0)
         self._odata_base_url = base_url[: -len("/api")] if base_url.endswith("/api") else base_url
         self._token: str | None = None
 
@@ -488,3 +586,56 @@ class InHouseTaskSourceProvider:
                 )
             )
         return results
+
+    def list_orders(self, status: str = "active") -> OrdersFetch:
+        """Every order in `status` ("active" for the regular sync, "all" for the one-off
+        backfill), each with all its positions and their operations.
+
+        Pages by ORDERS_PAGE_SIZE until the number of distinct order ids seen reaches the
+        API's @total. Sorted id desc, so an order created mid-run shifts every later page
+        by one (a row repeats — deduped here) and one closed mid-run shifts them the other
+        way (a row can be missed — the fetch then ends short of @total and reports
+        complete=False). An empty page ends the run early; a hard page cap stops an API
+        that keeps returning the same rows.
+        """
+        seen: dict[int, CrmOrderInfo | None] = {}
+        total = 0
+        skip = 0
+        calls = 0
+        max_calls = None
+        while True:
+            response = self._request(
+                "GET",
+                "/planvisu/orders/list",
+                params={
+                    "status": status,
+                    "plantId": self._plant_id,
+                    "sort_by": "id",
+                    "sort_dir": "desc",
+                    "top": ORDERS_PAGE_SIZE,
+                    "skip": skip,
+                },
+            )
+            calls += 1
+            payload = response.json()
+            if max_calls is None:
+                total = int(payload.get("@total") or 0)
+                max_calls = total // ORDERS_PAGE_SIZE + 5
+            page = payload.get("value") or []
+            for row in page:
+                if row["id"] in seen:
+                    continue
+                # A closed row under status=active is still one of @total, so it's
+                # recorded as seen (None) — otherwise skipping it would make every
+                # fetch that meets one look incomplete.
+                if status == "active" and row.get("is_closed"):
+                    seen[row["id"]] = None
+                else:
+                    seen[row["id"]] = _order_info(row)
+            if not page or len(seen) >= total or calls >= max_calls:
+                break
+            skip += ORDERS_PAGE_SIZE
+
+        orders = [order for order in seen.values() if order is not None]
+        # total == 0 is never "complete": see test_list_orders_treats_an_empty_total_as_incomplete.
+        return OrdersFetch(orders=orders, total=total, complete=total > 0 and len(seen) >= total)

@@ -504,3 +504,176 @@ def test_list_deployable_tasks_handles_missing_customer_and_machine():
     assert tasks[0].client_name is None
     assert tasks[0].assigned_developer_custom_id is None
     assert tasks[0].assigned_developer_name is None
+
+
+# --- list_orders(): /planvisu/orders/list (docs/superpowers/specs/2026-11-18-crm-orders-import-design.md)
+
+
+def _order_row(order_id, *, is_closed=False, customer=True, positions=None):
+    return {
+        "id": order_id,
+        "custom_id": f"PR-{order_id:05d}",
+        "name": None,
+        "is_closed": is_closed,
+        "customer": {"id": 3083, "name": "SCT Technology GmbH"} if customer else None,
+        "source_type": "App\\Models\\TaskVisu\\Task",
+        "source_id": 4523,
+        "positions": positions
+        if positions is not None
+        else [
+            {
+                "id": order_id * 10,
+                "pos": "10",
+                "quantity": 8,
+                "due_date": "2026-12-10 00:00:00",
+                "status": "PLANNED",
+                "status_plan": "PLANNED",
+                "item": {"id": 3, "custom_id": "BaseV", "name": "BaseVisu"},
+                "operations": [
+                    {
+                        "id": order_id * 100,
+                        "pos": "0020",
+                        "name": "Development & QA gate 1",
+                        "status": "SUSPENDED",
+                        "start": "2026-11-18 10:10:00",
+                        "end": "2026-11-19 12:10:00",
+                        "machine": {
+                            "id": 43,
+                            "custom_id": "102027",
+                            "name": "Md. Golam Mostafa",
+                            "machineGroup": {"id": 7, "custom_id": "MG-00007", "name": "Team Shakib"},
+                        },
+                    }
+                ],
+            }
+        ],
+    }
+
+
+def _orders_handler(pages_by_skip, total, calls):
+    """Answers /api/login, and /api/planvisu/orders/list from pages_by_skip (skip -> list of
+    order ids or full rows). Records every list request's query params into `calls`."""
+
+    def handler(request):
+        if request.url.path == "/api/login":
+            return httpx.Response(200, json={"token": "1|t"})
+        assert request.url.path == "/api/planvisu/orders/list"
+        params = dict(request.url.params)
+        calls.append(params)
+        rows = pages_by_skip.get(int(params["skip"]), [])
+        rows = [_order_row(r) if isinstance(r, int) else r for r in rows]
+        return httpx.Response(200, json={"value": rows, "@count": total, "@total": total})
+
+    return handler
+
+
+def test_list_orders_sends_planvisu_params():
+    calls = []
+    provider = _make_provider(_orders_handler({0: [1]}, 1, calls))
+    provider.list_orders()
+    assert calls[0] == {
+        "status": "active",
+        "plantId": "1",
+        "sort_by": "id",
+        "sort_dir": "desc",
+        "top": "40",
+        "skip": "0",
+    }
+
+
+def test_list_orders_pages_by_40_until_total():
+    ids = list(range(103, 0, -1))
+    pages = {0: ids[:40], 40: ids[40:80], 80: ids[80:]}
+    calls = []
+    fetch = _make_provider(_orders_handler(pages, 103, calls)).list_orders()
+    assert [c["skip"] for c in calls] == ["0", "40", "80"]
+    assert len(fetch.orders) == 103
+    assert fetch.total == 103
+    assert fetch.complete is True
+
+
+def test_list_orders_dedupes_rows_repeated_across_pages(monkeypatch):
+    # A new order created mid-run shifts every id-desc page by one, so the next page
+    # repeats the previous page's last row.
+    monkeypatch.setattr("app.services.task_source.ORDERS_PAGE_SIZE", 2)
+    calls = []
+    fetch = _make_provider(_orders_handler({0: [3, 2], 2: [2, 1]}, 3, calls)).list_orders()
+    assert [o.id for o in fetch.orders] == [3, 2, 1]
+    assert fetch.complete is True
+
+
+def test_list_orders_stops_on_empty_page_and_reports_incomplete():
+    calls = []
+    fetch = _make_provider(_orders_handler({0: [5, 4]}, 5, calls)).list_orders()
+    assert [o.id for o in fetch.orders] == [5, 4]
+    assert fetch.complete is False
+
+
+def test_list_orders_page_cap_stops_a_runaway_api(monkeypatch):
+    monkeypatch.setattr("app.services.task_source.ORDERS_PAGE_SIZE", 2)
+    calls = []
+    same_two = {skip: [2, 1] for skip in range(0, 1000, 2)}
+    fetch = _make_provider(_orders_handler(same_two, 10, calls)).list_orders()
+    assert len(calls) <= 10 // 2 + 5
+    assert fetch.complete is False
+
+
+def test_list_orders_active_skips_closed_orders():
+    rows = [_order_row(2), _order_row(1, is_closed=True)]
+    active = _make_provider(_orders_handler({0: rows}, 2, [])).list_orders()
+    assert [o.id for o in active.orders] == [2]
+    assert active.complete is True  # the skipped closed row still counts toward @total
+
+    everything = _make_provider(_orders_handler({0: rows}, 2, [])).list_orders(status="all")
+    assert [o.id for o in everything.orders] == [2, 1]
+    assert everything.orders[1].is_closed is True
+
+
+def test_list_orders_maps_nested_fields():
+    rows = [_order_row(1616), _order_row(1617, customer=False)]
+    fetch = _make_provider(_orders_handler({0: rows}, 2, [])).list_orders()
+    order = fetch.orders[0]
+    assert (order.id, order.custom_id, order.customer_crm_id, order.customer_name) == (
+        1616,
+        "PR-01616",
+        3083,
+        "SCT Technology GmbH",
+    )
+    assert (order.source_type, order.source_id, order.is_closed) == ("App\\Models\\TaskVisu\\Task", 4523, False)
+    position = order.positions[0]
+    assert (position.id, position.pos, position.item_crm_id, position.item_custom_id, position.item_name) == (
+        16160,
+        "10",
+        3,
+        "BaseV",
+        "BaseVisu",
+    )
+    assert (position.quantity, position.due_date, position.status, position.status_plan) == (
+        8,
+        "2026-12-10 00:00:00",
+        "PLANNED",
+        "PLANNED",
+    )
+    assert position.operations == [
+        {
+            "id": 161600,
+            "pos": "0020",
+            "name": "Development & QA gate 1",
+            "status": "SUSPENDED",
+            "start": "2026-11-18 10:10:00",
+            "end": "2026-11-19 12:10:00",
+            "machine_custom_id": "102027",
+            "machine_name": "Md. Golam Mostafa",
+            "machine_group_name": "Team Shakib",
+        }
+    ]
+    assert fetch.orders[1].customer_crm_id is None
+    assert fetch.orders[1].customer_name is None
+
+
+def test_list_orders_treats_an_empty_total_as_incomplete():
+    # A wrong plantId or a CRM hiccup answering @total=0 must never look like "every order
+    # closed" — sync_crm_orders() would then close everything we hold.
+    fetch = _make_provider(_orders_handler({}, 0, [])).list_orders()
+    assert fetch.orders == []
+    assert fetch.complete is False
