@@ -2,6 +2,7 @@
 
 import argparse
 import getpass
+import sys
 
 from app.auth import hash_password
 from app.config import get_settings
@@ -13,8 +14,10 @@ from app.services.bitbucket_source import BitbucketCloudProvider
 from app.services.client_merge import ClientMergeError, merge_clients
 from app.services.reports import users_by_team
 from app.services.sync import (
+    backfill_crm_orders,
     sync_bitbucket_main_status,
     sync_clients,
+    sync_crm_orders,
     sync_deployable_tasks,
     sync_team_leads,
     sync_teams,
@@ -176,6 +179,46 @@ def cmd_deployable_tasks(_args: argparse.Namespace) -> None:
         db.close()
 
 
+def cmd_sync_orders(_args: argparse.Namespace) -> None:
+    # Meant to run every 5 minutes via cron (README "Keep crm_orders current"). Exits 1
+    # when the fetch came back short of the CRM's @total, so a cron log / MAILTO shows
+    # it — an incomplete run still updates what it saw but closes nothing.
+    settings = get_settings()
+    provider = InHouseTaskSourceProvider(settings)
+    db = SessionLocal()
+    try:
+        result = sync_crm_orders(db, provider)
+    finally:
+        db.close()
+    print(
+        f"Synced {result.open_count} open orders ({result.created} new, {result.updated} updated, "
+        f"{result.closed} closed) — API total {result.total_reported}, complete: {'yes' if result.complete else 'no'}"
+    )
+    if not result.complete:
+        sys.exit(1)
+
+
+def cmd_backfill_crm_orders(_args: argparse.Namespace) -> None:
+    # One-off, run once on each server after the migration that adds crm_orders (see the
+    # README's deploy checklist). Safe to run again: it only fills crm_position_ids where
+    # a request has none yet.
+    settings = get_settings()
+    provider = InHouseTaskSourceProvider(settings)
+    db = SessionLocal()
+    try:
+        result = backfill_crm_orders(db, provider)
+    finally:
+        db.close()
+    if not result.complete:
+        print("Backfill: the CRM's order list came back incomplete — nothing was written. Run it again.")
+        sys.exit(1)
+    skipped = ", ".join(str(request_id) for request_id in result.skipped_request_ids) or "none"
+    print(
+        f"Backfill: {result.orders_imported} orders imported, {result.requests_updated} requests updated, "
+        f"skipped: {skipped}"
+    )
+
+
 def cmd_sync_bitbucket_main(_args: argparse.Namespace) -> None:
     # Meant to be run every 5 minutes via cron, same as deployable-tasks — see
     # README's crontab section. Refreshes the single cached row deploy_request()
@@ -266,11 +309,27 @@ def main() -> None:
     )
     users_by_team_parser.set_defaults(func=cmd_users_by_team)
 
+    sync_orders_parser = subparsers.add_parser(
+        "sync-orders",
+        help="Sync every open CRM order and its positions (the Task ID picker's source); every 5 min via cron",
+    )
+    sync_orders_parser.set_defaults(func=cmd_sync_orders)
+
+    # Deprecated alias: the live server's existing */5 crontab line calls this name, so it
+    # now runs the orders import instead of the old /get-orders one — the deploy doesn't
+    # depend on editing cron at the same moment. cmd_deployable_tasks() is kept (unwired)
+    # until deployable_tasks is dropped.
     deployable_tasks_parser = subparsers.add_parser(
         "deployable-tasks",
-        help="Sync deploy-test/deploy-live operations from the CRM and report what's ready to request",
+        help="Deprecated alias for sync-orders",
     )
-    deployable_tasks_parser.set_defaults(func=cmd_deployable_tasks)
+    deployable_tasks_parser.set_defaults(func=cmd_sync_orders)
+
+    backfill_parser = subparsers.add_parser(
+        "backfill-crm-orders",
+        help="One-off: point requests made before the orders import at their CRM positions",
+    )
+    backfill_parser.set_defaults(func=cmd_backfill_crm_orders)
 
     sync_bitbucket_main_parser = subparsers.add_parser(
         "sync-bitbucket-main",

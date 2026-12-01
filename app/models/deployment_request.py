@@ -118,13 +118,19 @@ class DeploymentRequest(Base):
     # app/routers/dashboard.py). Only ever set for `standard` requests — db_dump_restore
     # and test_local aren't sourced from deployable_tasks at all.
     module_name: Mapped[str | None] = mapped_column(String(255), nullable=True)
-    # Comma-joined DeployableTask.id values behind task_id/module_name above — the actual
-    # FK-ish selection, kept only so the edit form (app/routers/dashboard.py's edit_request)
-    # can reopen the Task ID picker pre-loaded with the exact original selection instead of
-    # making the requester re-search from scratch. Only ever set for `standard` requests,
+    # LEGACY: comma-joined DeployableTask.id (CRM operation) values for requests made
+    # before the orders import. No longer written or read by the app — crm_position_ids
+    # below replaced it, filled for these old requests by `backfill-crm-orders`. Kept
+    # until the deployable_tasks table is dropped. Only ever set for `standard` requests,
     # same as task_id/module_name; not itself validated against DeployableTask at the DB
     # level, since a stale/re-synced id here should never break loading the request.
     deployable_task_ids: Mapped[str | None] = mapped_column(String(500), nullable=True)
+    # Comma-joined CrmOrderPosition.id values — the picker's selection since the switch to
+    # the /planvisu/orders/list import. Replaces deployable_task_ids for every request:
+    # new ones write only this, old ones get it from the one-off `backfill-crm-orders`
+    # command. A separate column (not a reuse of deployable_task_ids) because operation
+    # ids and position ids overlap numerically, so one column couldn't tell them apart.
+    crm_position_ids: Mapped[str | None] = mapped_column(String(500), nullable=True)
     client_id: Mapped[int | None] = mapped_column(ForeignKey("clients.id"), nullable=True)
     # Freeform: the older intake skill fills this with things like "CRM Live"; for a
     # `test_local` request it holds the target host (e.g. "crm.test.local") instead.

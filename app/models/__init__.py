@@ -5,6 +5,7 @@ from app.models.checklist import ChecklistConfirmation, ChecklistItem, Checklist
 from app.models.client import Client
 from app.models.client_system_url import ClientSystemUrl
 from app.models.client_version_status import ClientVersionStatus
+from app.models.crm_order import CrmOrder, CrmOrderPosition
 from app.models.deployable_task import DeployableTask
 from app.models.deployment_execution import DeploymentExecution
 from app.models.deployment_request import DeploymentRequest
@@ -23,6 +24,8 @@ __all__ = [
     "Client",
     "ClientSystemUrl",
     "ClientVersionStatus",
+    "CrmOrder",
+    "CrmOrderPosition",
     "DeployableTask",
     "DeploymentExecution",
     "DeploymentRequest",

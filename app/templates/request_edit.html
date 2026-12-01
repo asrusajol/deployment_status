@@ -104,15 +104,14 @@
           id="deployable_task_search"
           list="deployable_tasks_list"
           autocomplete="off"
-          placeholder="Type to search currently-planned tasks…"
+          placeholder="Type to search open CRM orders…"
         >
         <datalist id="deployable_tasks_list">
-          {% for task in deployable_tasks %}
+          {% for position in positions %}
             <option
-              data-id="{{ task.id }}"
-              data-client-name="{{ task.client_name or '' }}"
-              data-target="{{ task.target }}"
-              value="{{ task.task_id }} — {{ task.item_name or "?" }} ({{ task.client_name or "internal" }}, {{ task.target | capitalize }})"
+              data-id="{{ position.id }}"
+              data-client-name="{{ position.client_name or '' }}"
+              value="{{ position.label }}"
             ></option>
           {% endfor %}
         </datalist>
@@ -121,10 +120,10 @@
         <ul id="selected_tasks" class="selected-tasks"></ul>
         <p id="task_select_error" class="error-inline" hidden></p>
         <!-- Same convention as request_form.html: the real submitted value is this hidden,
-             comma-separated list of DeployableTask ids, built by the script below — never
-             typed directly. Pre-seeded from the request's own deployable_task_ids so
+             comma-separated list of CRM position ids, built by the script below — never
+             typed directly. Pre-seeded from the request's own crm_position_ids so
              editing reopens with the original selection already in place. -->
-        <input type="hidden" id="deployable_task_ids" name="deployable_task_ids">
+        <input type="hidden" id="deployable_task_ids" name="crm_position_ids">
       </div>
 
       <div class="form-row">
@@ -209,7 +208,7 @@
         var serverUrlSelect = document.getElementById("server_url");
         var clientSystemUrlOptions = document.querySelectorAll("#client_system_urls_data option");
 
-        // {id, clientName, target, label} per task added, in the order they were added.
+        // {id, clientName, label} per task added, in the order they were added.
         // Pre-seeded below from the request's original selection (initial_selected_tasks),
         // unlike request_form.html's fresh-create version of this same script.
         var selectedTasks = {{ initial_selected_tasks | tojson }};
@@ -314,24 +313,15 @@
           var task = {
             id: id,
             clientName: option.getAttribute("data-client-name") || "",
-            target: option.getAttribute("data-target") || "",
             label: option.value,
           };
 
-          // Same client/system consistency rule create_request()/request_form.html enforce
-          // — see there for the full reasoning.
+          // Same-client rule create_request()/request_form.html enforce — see there.
           if (selectedTasks.length > 0 && selectedTasks[0].clientName !== task.clientName) {
             showError(
               "All selected Task IDs must belong to the same client — remove the other "
               + "task(s) first, or pick one for "
               + (selectedTasks[0].clientName || "this internal task's client") + "."
-            );
-            return;
-          }
-          if (selectedTasks.length > 0 && selectedTasks[0].target !== task.target) {
-            showError(
-              "All selected Task IDs must be for the same system — this request is already "
-              + "using " + selectedTasks[0].target + ", remove the other task(s) first to switch."
             );
             return;
           }

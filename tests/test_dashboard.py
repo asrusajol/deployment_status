@@ -14,7 +14,7 @@ from app.models.bitbucket_main_branch_status import BitbucketMainBranchStatus
 from app.models.client import Client
 from app.models.client_system_url import ClientSystemUrl
 from app.models.client_version_status import ClientVersionStatus
-from app.models.deployable_task import DeployableTask
+from app.models.crm_order import CrmOrder, CrmOrderPosition
 from app.models.deployment_execution import DeploymentExecution, ExecutionStatus
 from app.models.deployment_request import DeploymentEnvironment, DeploymentRequest, RequestStatus, RequestType
 from app.models.request_return import RequestReturn
@@ -73,21 +73,47 @@ def _completed_request(db, *, client_id, environment, git_branch, commit_hash, r
     return request
 
 
-def _add_deployable_task(
-    session, *, id, task_id, client_name, target, target_status="PLANNED", item_name="Some Item"
+def _add_position(
+    session,
+    *,
+    id,
+    task_id,
+    client_name,
+    item_name="Some Item",
+    pos="10",
+    order_closed=False,
+    is_active=True,
+    status="PLANNED",
+    is_finished=False,
 ):
-    task = DeployableTask(
-        id=id,
-        order_id=id,
-        task_id=task_id,
-        item_name=item_name,
-        client_name=client_name,
-        pos_id="0040",
-        target=target,
-        target_status=target_status,
+    """Seed one CRM order position — what the Task ID picker offers since the switch to
+    the /planvisu/orders/list import. Positions sharing a task_id share one CrmOrder
+    (tracked on session.info, since the `web` session doesn't autoflush)."""
+    orders = session.info.setdefault("crm_orders", {})
+    order = orders.get(task_id)
+    if order is None:
+        order = CrmOrder(id=1000 + len(orders), custom_id=task_id, customer_name=client_name, is_closed=order_closed)
+        session.add(order)
+        orders[task_id] = order
+    position = CrmOrderPosition(
+        id=id, pos=pos, item_name=item_name, is_active=is_active, status=status, is_finished=is_finished
     )
-    session.add(task)
-    return task
+    order.positions.append(position)
+    return position
+
+
+def _task_picker_block(html):
+    """Just the Task ID <datalist> — assertions about picker options must not match text
+    elsewhere on the page (CLAUDE.md: a test once passed by matching a JSON blob)."""
+    match = re.search(r'<datalist id="deployable_tasks_list">(.*?)</datalist>', html, re.S)
+    assert match, "Task ID datalist not found"
+    return match.group(1)
+
+
+def _initial_selected_tasks(html):
+    match = re.search(r"var selectedTasks = (\[.*?\]);", html, re.S)
+    assert match, "edit form's initial selectedTasks JSON not found"
+    return json.loads(match.group(1))
 
 
 def _active_requests_data(response_text):
@@ -621,7 +647,7 @@ def test_new_request_form_lists_clients_and_deployable_tasks(web):
     client, session = web
     make_user(session, id=1, name="Rajib Ahamad", username="rajib", password=DEFAULT_TEST_PASSWORD)
     session.add(Client(id=1, name="CRM"))
-    _add_deployable_task(session, id=100, task_id="PR-03045", client_name="CRM", target="live")
+    _add_position(session, id=100, task_id="PR-03045", client_name="CRM")
     session.commit()
     login_as(client, "rajib")
 
@@ -650,20 +676,64 @@ def test_new_request_form_excludes_inactive_clients(web):
     assert "Deactivated Co" not in response.text
 
 
-def test_new_request_form_only_lists_planned_tasks(web):
+def test_new_request_form_excludes_closed_orders_inactive_and_finished_positions(web):
     client, session = web
     make_user(session, id=1, name="Rajib Ahamad", username="rajib", password=DEFAULT_TEST_PASSWORD)
-    _add_deployable_task(session, id=100, task_id="PR-PLANNED", client_name="CRM", target="live")
-    _add_deployable_task(
-        session, id=101, task_id="PR-DONE", client_name="CRM", target="live", target_status="COMPLETED"
-    )
+    _add_position(session, id=100, task_id="PR-OPEN", client_name="CRM")
+    _add_position(session, id=101, task_id="PR-CLOSED", client_name="CRM", order_closed=True)
+    _add_position(session, id=102, task_id="PR-GONE", client_name="CRM", is_active=False)
+    _add_position(session, id=103, task_id="PR-FINISHED", client_name="CRM", status="CLOSED")
+    _add_position(session, id=104, task_id="PR-NOSTATUS", client_name="CRM", status=None)
+    _add_position(session, id=105, task_id="PR-ALLOPSDONE", client_name="CRM", is_finished=True)
     session.commit()
     login_as(client, "rajib")
 
-    response = client.get("/requests/new")
+    picker = _task_picker_block(client.get("/requests/new").text)
 
-    assert "PR-PLANNED" in response.text
-    assert "PR-DONE" not in response.text
+    assert "PR-OPEN" in picker
+    assert "PR-NOSTATUS" in picker  # a null status counts as open
+    for hidden in ("PR-CLOSED", "PR-GONE", "PR-FINISHED", "PR-ALLOPSDONE"):
+        assert hidden not in picker
+
+
+def test_new_request_form_lists_positions_with_order_pos_module_and_client(web):
+    client, session = web
+    make_user(session, id=1, name="Rajib Ahamad", username="rajib", password=DEFAULT_TEST_PASSWORD)
+    _add_position(session, id=100, task_id="PR-03045", client_name="CRM", pos="10")
+    session.commit()
+    login_as(client, "rajib")
+
+    picker = _task_picker_block(client.get("/requests/new").text)
+
+    assert 'value="PR-03045 / 10 — Some Item (CRM)"' in picker
+    assert 'data-id="100"' in picker
+
+
+def test_new_request_form_labels_positions_without_customer_as_internal(web):
+    client, session = web
+    make_user(session, id=1, name="Rajib Ahamad", username="rajib", password=DEFAULT_TEST_PASSWORD)
+    _add_position(session, id=100, task_id="PR-INTERNAL", client_name=None)
+    session.commit()
+    login_as(client, "rajib")
+
+    picker = _task_picker_block(client.get("/requests/new").text)
+
+    assert 'value="PR-INTERNAL / 10 — Some Item (internal)"' in picker
+
+
+def test_new_request_form_has_no_target_data_on_options(web):
+    # Test/Live is no longer derived from the CRM (operation names changed) — the
+    # requester picks Environment, so nothing on an option may pre-fill it.
+    client, session = web
+    make_user(session, id=1, name="Rajib Ahamad", username="rajib", password=DEFAULT_TEST_PASSWORD)
+    _add_position(session, id=100, task_id="PR-03045", client_name="CRM")
+    session.commit()
+    login_as(client, "rajib")
+
+    picker = _task_picker_block(client.get("/requests/new").text)
+
+    assert "data-id=" in picker  # guard: the block really is the populated picker
+    assert "data-target" not in picker
 
 
 def test_new_request_form_encodes_empty_client_name_for_internal_tasks(web):
@@ -674,8 +744,8 @@ def test_new_request_form_encodes_empty_client_name_for_internal_tasks(web):
     # client" apart from "no task selected yet."
     client, session = web
     make_user(session, id=1, name="Rajib Ahamad", username="rajib", password=DEFAULT_TEST_PASSWORD)
-    _add_deployable_task(session, id=100, task_id="PR-INTERNAL", client_name=None, target="live")
-    _add_deployable_task(session, id=101, task_id="PR-CLIENT", client_name="Acme Corp", target="test")
+    _add_position(session, id=100, task_id="PR-INTERNAL", client_name=None)
+    _add_position(session, id=101, task_id="PR-CLIENT", client_name="Acme Corp")
     session.commit()
     login_as(client, "rajib")
 
@@ -704,16 +774,16 @@ def test_sync_deployable_tasks_now_shows_success_notice(web, monkeypatch):
     login_as(client, "rajib")
 
     class FakeResult:
-        total = 5
+        open_count = 5
 
-    monkeypatch.setattr("app.routers.dashboard.sync_deployable_tasks", lambda db, provider: FakeResult())
+    monkeypatch.setattr("app.routers.dashboard.sync_crm_orders", lambda db, provider: FakeResult())
 
     response = client.post("/requests/new/sync-deployable-tasks", follow_redirects=False)
 
     assert response.status_code == 303
     assert response.headers["location"] == "/requests/new?synced=5"
     follow_up = client.get(response.headers["location"])
-    assert "Synced 5 deployable task(s) from the CRM." in follow_up.text
+    assert "Synced 5 open orders from the CRM." in follow_up.text
 
 
 def test_sync_deployable_tasks_now_shows_error_on_failure(web, monkeypatch):
@@ -725,7 +795,7 @@ def test_sync_deployable_tasks_now_shows_error_on_failure(web, monkeypatch):
     def _raise(db, provider):
         raise RuntimeError("connection refused")
 
-    monkeypatch.setattr("app.routers.dashboard.sync_deployable_tasks", _raise)
+    monkeypatch.setattr("app.routers.dashboard.sync_crm_orders", _raise)
 
     response = client.post("/requests/new/sync-deployable-tasks", follow_redirects=False)
 
@@ -741,14 +811,14 @@ def test_create_request_uses_deployable_task_and_logged_in_user(web):
     client, session = web
     make_user(session, id=1, name="Rajib Ahamad", username="rajib", password=DEFAULT_TEST_PASSWORD)
     session.add(Client(id=1, name="CRM"))
-    _add_deployable_task(session, id=100, task_id="PR-03045", client_name="CRM", target="live")
+    _add_position(session, id=100, task_id="PR-03045", client_name="CRM")
     session.commit()
     login_as(client, "rajib")
 
     response = client.post(
         "/requests",
         data={
-            "deployable_task_ids": "100",
+            "crm_position_ids": "100",
             "client_id": "1",
             "environment": "live",
             "git_branch": "release/v12",
@@ -761,8 +831,8 @@ def test_create_request_uses_deployable_task_and_logged_in_user(web):
     assert response.status_code == 303
     request = session.query(DeploymentRequest).one()
     assert request.status == RequestStatus.pending_approval
-    assert request.task_id == "PR-03045"  # copied from the DeployableTask, not typed
-    assert request.module_name == "Some Item"  # copied from the DeployableTask's item_name
+    assert request.task_id == "PR-03045"  # copied from the position's order, not typed
+    assert request.module_name == "Some Item"  # copied from the position's item_name
     assert request.client_id == 1
     assert request.requested_by == 1  # the logged-in user, not a form field
     assert request.version == "V12"
@@ -775,14 +845,14 @@ def test_create_request_stores_selected_server_url(web):
     session.add(
         ClientSystemUrl(client_id=1, environment=DeploymentEnvironment.live, label="Line 1", url="http://crm-live.local")
     )
-    _add_deployable_task(session, id=100, task_id="PR-03045", client_name="CRM", target="live")
+    _add_position(session, id=100, task_id="PR-03045", client_name="CRM")
     session.commit()
     login_as(client, "rajib")
 
     response = client.post(
         "/requests",
         data={
-            "deployable_task_ids": "100",
+            "crm_position_ids": "100",
             "client_id": "1",
             "environment": "live",
             "git_branch": "release/v12",
@@ -828,7 +898,7 @@ def test_create_request_rejects_unknown_deployable_task(web):
     response = client.post(
         "/requests",
         data={
-            "deployable_task_ids": "999",
+            "crm_position_ids": "999",
             "client_id": "1",
             "environment": "live",
             "git_branch": "release/v12",
@@ -854,7 +924,7 @@ def test_create_request_rejects_blank_deployable_task_ids(web):
     response = client.post(
         "/requests",
         data={
-            "deployable_task_ids": "",
+            "crm_position_ids": "",
             "client_id": "1",
             "environment": "live",
             "git_branch": "release/v12",
@@ -872,15 +942,15 @@ def test_create_request_combines_multiple_tasks_for_the_same_client(web):
     client, session = web
     make_user(session, id=1, name="Rajib Ahamad", username="rajib", password=DEFAULT_TEST_PASSWORD)
     session.add(Client(id=1, name="CRM"))
-    _add_deployable_task(session, id=100, task_id="PR-03045", client_name="CRM", target="live", item_name="Interface")
-    _add_deployable_task(session, id=101, task_id="PR-03046", client_name="CRM", target="live", item_name="Reports")
+    _add_position(session, id=100, task_id="PR-03045", client_name="CRM", item_name="Interface")
+    _add_position(session, id=101, task_id="PR-03046", client_name="CRM", item_name="Reports")
     session.commit()
     login_as(client, "rajib")
 
     response = client.post(
         "/requests",
         data={
-            "deployable_task_ids": "100,101",
+            "crm_position_ids": "100,101",
             "client_id": "1",
             "environment": "live",
             "git_branch": "release/v12",
@@ -900,15 +970,15 @@ def test_create_request_rejects_tasks_from_different_clients(web):
     client, session = web
     make_user(session, id=1, name="Rajib Ahamad", username="rajib", password=DEFAULT_TEST_PASSWORD)
     session.add(Client(id=1, name="CRM"))
-    _add_deployable_task(session, id=100, task_id="PR-03045", client_name="CRM", target="live")
-    _add_deployable_task(session, id=101, task_id="PR-99999", client_name="Acme Corp", target="live")
+    _add_position(session, id=100, task_id="PR-03045", client_name="CRM")
+    _add_position(session, id=101, task_id="PR-99999", client_name="Acme Corp")
     session.commit()
     login_as(client, "rajib")
 
     response = client.post(
         "/requests",
         data={
-            "deployable_task_ids": "100,101",
+            "crm_position_ids": "100,101",
             "client_id": "1",
             "environment": "live",
             "git_branch": "release/v12",
@@ -922,24 +992,99 @@ def test_create_request_rejects_tasks_from_different_clients(web):
     assert session.query(DeploymentRequest).count() == 0
 
 
-def test_create_request_rejects_tasks_with_different_targets(web):
-    # Regression test for a reported bug: the same client's Test and Live orders (e.g.
-    # two DeployableTask rows both named "PR-02960 — PlanVisu" for "SCT Technology GmbH",
-    # one target="test" and one target="live") passed the same-client check and got
-    # combined into one request — but a request has exactly one `environment`, so this
-    # would silently deploy one of the two orders to the wrong system.
+def test_create_request_allows_positions_with_different_systems(web):
+    # The old same-Test/Live rule is gone: a position has no system of its own any more
+    # (the operation names that encoded it changed), and the request's single
+    # Environment is chosen by the requester.
     client, session = web
     make_user(session, id=1, name="Rajib Ahamad", username="rajib", password=DEFAULT_TEST_PASSWORD)
     session.add(Client(id=1, name="CRM"))
-    _add_deployable_task(session, id=100, task_id="PR-02960", client_name="CRM", target="live")
-    _add_deployable_task(session, id=101, task_id="PR-02960", client_name="CRM", target="test")
+    _add_position(session, id=100, task_id="PR-02960", client_name="CRM", pos="10")
+    _add_position(session, id=101, task_id="PR-02960", client_name="CRM", pos="20")
     session.commit()
     login_as(client, "rajib")
 
     response = client.post(
         "/requests",
         data={
-            "deployable_task_ids": "100,101",
+            "crm_position_ids": "100,101",
+            "client_id": "1",
+            "environment": "live",
+            "git_branch": "release/v12",
+            "commit_hash": "a1b2c3d",
+            "version": "V12",
+        },
+        follow_redirects=False,
+    )
+
+    assert response.status_code == 303
+    assert session.query(DeploymentRequest).one().task_id == "PR-02960, PR-02960"
+
+
+def test_create_request_treats_two_customerless_positions_as_the_same_client(web):
+    client, session = web
+    make_user(session, id=1, name="Rajib Ahamad", username="rajib", password=DEFAULT_TEST_PASSWORD)
+    session.add(Client(id=1, name="CRM"))
+    _add_position(session, id=100, task_id="PR-04001", client_name=None)
+    _add_position(session, id=101, task_id="PR-04002", client_name=None)
+    session.commit()
+    login_as(client, "rajib")
+
+    response = client.post(
+        "/requests",
+        data={
+            "crm_position_ids": "100,101",
+            "client_id": "1",
+            "environment": "test",
+            "git_branch": "release/v12",
+            "commit_hash": "a1b2c3d",
+            "version": "V12",
+        },
+        follow_redirects=False,
+    )
+
+    assert response.status_code == 303
+
+
+def test_create_request_stores_crm_position_ids_and_not_deployable_task_ids(web):
+    client, session = web
+    make_user(session, id=1, name="Rajib Ahamad", username="rajib", password=DEFAULT_TEST_PASSWORD)
+    session.add(Client(id=1, name="CRM"))
+    _add_position(session, id=100, task_id="PR-03045", client_name="CRM")
+    _add_position(session, id=101, task_id="PR-03046", client_name="CRM")
+    session.commit()
+    login_as(client, "rajib")
+
+    client.post(
+        "/requests",
+        data={
+            "crm_position_ids": "101,100",
+            "client_id": "1",
+            "environment": "live",
+            "git_branch": "release/v12",
+            "commit_hash": "a1b2c3d",
+            "version": "V12",
+        },
+        follow_redirects=False,
+    )
+
+    request = session.query(DeploymentRequest).one()
+    assert request.crm_position_ids == "101,100"
+    assert request.deployable_task_ids is None
+
+
+def test_create_request_rejects_position_of_closed_order(web):
+    client, session = web
+    make_user(session, id=1, name="Rajib Ahamad", username="rajib", password=DEFAULT_TEST_PASSWORD)
+    session.add(Client(id=1, name="CRM"))
+    _add_position(session, id=100, task_id="PR-03045", client_name="CRM", order_closed=True)
+    session.commit()
+    login_as(client, "rajib")
+
+    response = client.post(
+        "/requests",
+        data={
+            "crm_position_ids": "100",
             "client_id": "1",
             "environment": "live",
             "git_branch": "release/v12",
@@ -949,7 +1094,7 @@ def test_create_request_rejects_tasks_with_different_targets(web):
     )
 
     assert response.status_code == 400
-    assert "must be for the same system" in response.text
+    assert "Select at least one Task ID from the list" in response.text
     assert session.query(DeploymentRequest).count() == 0
 
 
@@ -957,14 +1102,14 @@ def test_create_request_ignores_duplicate_task_ids_in_the_list(web):
     client, session = web
     make_user(session, id=1, name="Rajib Ahamad", username="rajib", password=DEFAULT_TEST_PASSWORD)
     session.add(Client(id=1, name="CRM"))
-    _add_deployable_task(session, id=100, task_id="PR-03045", client_name="CRM", target="live")
+    _add_position(session, id=100, task_id="PR-03045", client_name="CRM")
     session.commit()
     login_as(client, "rajib")
 
     response = client.post(
         "/requests",
         data={
-            "deployable_task_ids": "100,100",
+            "crm_position_ids": "100,100",
             "client_id": "1",
             "environment": "live",
             "git_branch": "release/v12",
@@ -983,14 +1128,14 @@ def test_create_request_missing_version_rerenders_form_with_error(web):
     client, session = web
     make_user(session, id=1, name="Rajib Ahamad", username="rajib", password=DEFAULT_TEST_PASSWORD)
     session.add(Client(id=1, name="CRM"))
-    _add_deployable_task(session, id=100, task_id="PR-03045", client_name="CRM", target="live")
+    _add_position(session, id=100, task_id="PR-03045", client_name="CRM")
     session.commit()
     login_as(client, "rajib")
 
     response = client.post(
         "/requests",
         data={
-            "deployable_task_ids": "100",
+            "crm_position_ids": "100",
             "client_id": "1",
             "environment": "live",
             "git_branch": "release/v12",
@@ -1006,7 +1151,7 @@ def test_create_request_missing_version_rerenders_form_with_error(web):
 def test_create_request_with_new_client_name_creates_client_on_the_fly(web):
     client, session = web
     make_user(session, id=1, name="Rajib Ahamad", username="rajib", password=DEFAULT_TEST_PASSWORD)
-    _add_deployable_task(session, id=100, task_id="PR-03045", client_name="Acme Corp", target="test")
+    _add_position(session, id=100, task_id="PR-03045", client_name="Acme Corp")
     session.commit()
     login_as(client, "rajib")
     assert session.query(Client).count() == 0
@@ -1014,7 +1159,7 @@ def test_create_request_with_new_client_name_creates_client_on_the_fly(web):
     response = client.post(
         "/requests",
         data={
-            "deployable_task_ids": "100",
+            "crm_position_ids": "100",
             "client_id": "__new__",
             "new_client_name": "  Acme Corp  ",
             "environment": "test",
@@ -1035,14 +1180,14 @@ def test_create_request_with_new_client_name_creates_client_on_the_fly(web):
 def test_create_request_missing_client_selection_rerenders_form_with_error(web):
     client, session = web
     make_user(session, id=1, name="Rajib Ahamad", username="rajib", password=DEFAULT_TEST_PASSWORD)
-    _add_deployable_task(session, id=100, task_id="PR-03045", client_name="CRM", target="test")
+    _add_position(session, id=100, task_id="PR-03045", client_name="CRM")
     session.commit()
     login_as(client, "rajib")
 
     response = client.post(
         "/requests",
         data={
-            "deployable_task_ids": "100",
+            "crm_position_ids": "100",
             "client_id": "",
             "environment": "test",
             "git_branch": "develop",
@@ -1559,12 +1704,12 @@ def test_delete_request_requires_login(web):
 
 
 def _seed_editable_request(session):
-    """Like _seed_pending_request, but also backs the request with a real DeployableTask
-    (id=100) referenced via deployable_task_ids, so its edit form's Task ID picker has
+    """Like _seed_pending_request, but also backs the request with a real CRM position
+    (id=100) referenced via crm_position_ids, so its edit form's Task ID picker has
     something real to prefill/re-validate against."""
     request = _seed_pending_request(session)
-    _add_deployable_task(session, id=100, task_id="PR-03045", client_name="CRM", target="live")
-    request.deployable_task_ids = "100"
+    _add_position(session, id=100, task_id="PR-03045", client_name="CRM")
+    request.crm_position_ids = "100"
     session.commit()
     return request
 
@@ -1623,7 +1768,7 @@ def test_requester_can_edit_own_pending_request(web):
     response = client.post(
         "/requests/1/edit",
         data={
-            "deployable_task_ids": "100",
+            "crm_position_ids": "100",
             "client_id": "1",
             "environment": "live",
             "git_branch": "release/v13",
@@ -1653,7 +1798,7 @@ def test_editing_a_request_stores_selected_server_url(web):
     response = client.post(
         "/requests/1/edit",
         data={
-            "deployable_task_ids": "100",
+            "crm_position_ids": "100",
             "client_id": "1",
             "environment": "live",
             "git_branch": "release/v13",
@@ -1678,7 +1823,7 @@ def test_admin_can_edit_any_pending_request(web):
     response = client.post(
         "/requests/1/edit",
         data={
-            "deployable_task_ids": "100",
+            "crm_position_ids": "100",
             "client_id": "1",
             "environment": "live",
             "git_branch": "release/v13",
@@ -1700,7 +1845,7 @@ def test_other_user_cannot_edit_someone_elses_request(web):
     response = client.post(
         "/requests/1/edit",
         data={
-            "deployable_task_ids": "100",
+            "crm_position_ids": "100",
             "client_id": "1",
             "environment": "live",
             "git_branch": "release/v13",
@@ -1723,7 +1868,7 @@ def test_cannot_edit_a_request_once_approved(web):
     response = client.post(
         "/requests/1/edit",
         data={
-            "deployable_task_ids": "100",
+            "crm_position_ids": "100",
             "client_id": "1",
             "environment": "live",
             "git_branch": "release/v13",
@@ -1748,7 +1893,7 @@ def test_cannot_edit_a_rejected_request(web):
     response = client.post(
         "/requests/1/edit",
         data={
-            "deployable_task_ids": "100",
+            "crm_position_ids": "100",
             "client_id": "1",
             "environment": "live",
             "git_branch": "release/v13",
@@ -1760,19 +1905,85 @@ def test_cannot_edit_a_rejected_request(web):
     assert response.status_code == 403
 
 
-def test_edit_request_rejects_tasks_with_different_targets(web):
-    # Same server-side backstop create_request() applies (test_create_request_rejects_
-    # tasks_with_different_targets above) must still hold on edit.
+def test_edit_request_allows_mixed_systems(web):
     client, session = web
     request = _seed_editable_request(session)
-    _add_deployable_task(session, id=101, task_id="PR-02960", client_name="CRM", target="test")
+    _add_position(session, id=101, task_id="PR-03045", client_name="CRM", pos="20")
     session.commit()
     login_as(client, "requester")
 
     response = client.post(
         "/requests/1/edit",
         data={
-            "deployable_task_ids": "100,101",
+            "crm_position_ids": "100,101",
+            "client_id": "1",
+            "environment": "live",
+            "git_branch": "release/v13",
+            "commit_hash": "e5f6g7h",
+            "version": "V13",
+        },
+        follow_redirects=False,
+    )
+
+    assert response.status_code == 303
+    session.refresh(request)
+    assert request.crm_position_ids == "100,101"
+
+
+def test_edit_form_preselects_stored_positions(web):
+    client, session = web
+    _seed_editable_request(session)
+    login_as(client, "requester")
+
+    response = client.get("/requests/1/edit")
+
+    assert response.status_code == 200
+    assert _initial_selected_tasks(response.text) == [
+        {"id": 100, "clientName": "CRM", "label": "PR-03045 / 10 — Some Item (CRM)"}
+    ]
+
+
+def test_edit_keeps_stored_position_even_after_its_order_closed(web):
+    # A returned request whose order has since closed must still open with its pick and
+    # still save — otherwise it could never be fixed and resubmitted.
+    client, session = web
+    request = _seed_editable_request(session)
+    session.info["crm_orders"]["PR-03045"].is_closed = True
+    session.commit()
+    login_as(client, "requester")
+
+    form = client.get("/requests/1/edit").text
+    assert [t["id"] for t in _initial_selected_tasks(form)] == [100]
+
+    response = client.post(
+        "/requests/1/edit",
+        data={
+            "crm_position_ids": "100",
+            "client_id": "1",
+            "environment": "live",
+            "git_branch": "release/v13",
+            "commit_hash": "e5f6g7h",
+            "version": "V13",
+        },
+        follow_redirects=False,
+    )
+
+    assert response.status_code == 303
+    session.refresh(request)
+    assert request.git_branch == "release/v13"
+
+
+def test_edit_rejects_newly_added_position_of_closed_order(web):
+    client, session = web
+    request = _seed_editable_request(session)
+    _add_position(session, id=101, task_id="PR-09999", client_name="CRM", order_closed=True)
+    session.commit()
+    login_as(client, "requester")
+
+    response = client.post(
+        "/requests/1/edit",
+        data={
+            "crm_position_ids": "100,101",
             "client_id": "1",
             "environment": "live",
             "git_branch": "release/v13",
@@ -1782,8 +1993,8 @@ def test_edit_request_rejects_tasks_with_different_targets(web):
     )
 
     assert response.status_code == 400
-    assert "must be for the same system" in response.text
-    assert session.get(DeploymentRequest, request.id).git_branch == "release/v12"
+    session.refresh(request)
+    assert request.git_branch == "release/v12"
 
 
 def test_db_dump_restore_request_cannot_be_edited(web):
@@ -3266,3 +3477,19 @@ def test_status_is_the_reference_tag_with_its_icon(web):
     assert "st-positive" in status
     assert "&#xE1AB;" in status
     assert "rail-dot" not in row
+
+
+def test_new_request_form_system_hint_does_not_promise_a_prefill(web):
+    # System is never pre-filled from a Task ID any more (a CRM position doesn't say Test
+    # or Live), so the hint under it must not claim it is.
+    client, session = web
+    make_user(session, id=1, name="Rajib Ahamad", username="rajib", password=DEFAULT_TEST_PASSWORD)
+    session.commit()
+    login_as(client, "rajib")
+
+    html = client.get("/requests/new").text
+    system_field = re.search(r'<select[^>]*id="environment".*?</div>', html, re.S).group(0)
+
+    assert "Pre-fills from the selected Task ID" not in system_field
+    assert "Choose Test or Live yourself" in system_field
+    assert "Type to search open CRM orders" in html

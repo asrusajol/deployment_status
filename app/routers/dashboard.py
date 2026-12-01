@@ -29,7 +29,7 @@ from urllib.parse import quote
 from fastapi import APIRouter, Depends, Form, HTTPException, Request
 from fastapi.responses import RedirectResponse, Response, StreamingResponse
 from fastapi.templating import Jinja2Templates
-from sqlalchemy import and_, case
+from sqlalchemy import and_, case, or_
 from sqlalchemy.orm import Session, joinedload, selectinload
 
 from app.auth import (
@@ -46,7 +46,7 @@ from app.database import get_db
 from app.models.approval import Approval, ApprovalDecision
 from app.models.client import Client
 from app.models.client_system_url import ClientSystemUrl
-from app.models.deployable_task import DeployableTask
+from app.models.crm_order import FINISHED_POSITION_STATUSES, CrmOrder, CrmOrderPosition
 from app.models.deployment_execution import DeploymentExecution, ExecutionStatus
 from app.models.deployment_request import (
     DeploymentEnvironment,
@@ -71,7 +71,7 @@ from app.services.dashboard import clients_with_deployments, current_deployment_
 from app.services import overview, request_query
 from app.services.export import rows_to_xlsx
 from app.services.release_tracker import current_version_for, record_client_deploy
-from app.services.sync import sync_deployable_tasks
+from app.services.sync import sync_crm_orders
 from app.services.task_source import InHouseTaskSourceProvider
 from app.static_version import STATIC_VERSION
 from app.ws import manager
@@ -254,21 +254,15 @@ def _request_form_context(
         # Inactive clients (app/routers/clients.py, admin/devops only) don't clutter this
         # picker — a new request should never be filed against a deactivated client.
         "clients": db.query(Client).filter(Client.is_active).order_by(Client.name).all(),
-        # Task ID is picked from here, not typed — see create_request() below. Only
-        # currently-PLANNED tasks, matching the same convention `deployable-tasks` (the
-        # CLI command) already uses.
-        "deployable_tasks": (
-            db.query(DeployableTask)
-            .filter(DeployableTask.target_status == "PLANNED")
-            .order_by(DeployableTask.due_date)
-            .all()
-        ),
+        # Task ID is picked from here, not typed — see create_request() below. Every
+        # position of every open CRM order (all teams), kept current by `sync-orders`.
+        "positions": pickable_positions_query(db).all(),
         "new_client_value": NEW_CLIENT_VALUE,
         "environments": list(DeploymentEnvironment),
         "test_local_server_suggestions": TEST_LOCAL_SERVER_SUGGESTIONS,
         # Every configured MES URL, across all clients — the Server URL dropdown
         # (request_form.html) filters this client-side by the selected Client + System,
-        # same "embed everything, filter in JS" approach as deployable_tasks above.
+        # same "embed everything, filter in JS" approach as positions above.
         "client_system_urls": db.query(ClientSystemUrl).all(),
         "active_tab": active_tab,
         "error": error,
@@ -284,7 +278,7 @@ def new_request_form(
     # sync_deployable_tasks_now() below — a plain query-string flash message rather than a
     # session-backed one, since there's nothing else on this page worth persisting further.
     synced = request.query_params.get("synced")
-    notice = f"Synced {synced} deployable task(s) from the CRM." if synced is not None else None
+    notice = f"Synced {synced} open orders from the CRM." if synced is not None else None
     error = request.query_params.get("sync_error")
     return templates.TemplateResponse(
         request, "request_form.html", _request_form_context(db, current_user, error=error, notice=notice)
@@ -297,22 +291,43 @@ def sync_deployable_tasks_now(
     current_user: User = Depends(require_login),
     settings: Settings = Depends(get_settings),
 ):
-    """Manual trigger for the same sync the `deployable-tasks` CLI command already runs
-    on its own 5-minute cron schedule (README.md) — lets someone pull in an order they
-    *just* created in the CRM immediately, instead of waiting for the next scheduled run.
+    """Manual trigger for the same sync the `sync-orders` CLI command runs on its own
+    5-minute cron schedule (README.md) — lets someone pull in an order they *just* created
+    in the CRM immediately, instead of waiting for the next scheduled run. The URL keeps
+    its old name so nothing bookmarked or scripted against it breaks.
     """
     try:
-        result = sync_deployable_tasks(db, InHouseTaskSourceProvider(settings))
+        result = sync_crm_orders(db, InHouseTaskSourceProvider(settings))
     except Exception as exc:
         return RedirectResponse(
             url=f"/requests/new?sync_error={quote(f'Could not sync from the CRM: {exc}')}",
             status_code=303,
         )
-    return RedirectResponse(url=f"/requests/new?synced={result.total}", status_code=303)
+    return RedirectResponse(url=f"/requests/new?synced={result.open_count}", status_code=303)
 
 
-def _parse_deployable_task_ids(raw: str | None) -> list[int]:
-    """The hidden deployable_task_ids field is a comma-separated list of DeployableTask.id
+def pickable_positions_query(db: Session):
+    """CRM positions the Task ID picker offers: active positions of open orders that
+    aren't finished — every operation CLOSED/DELETED (is_finished, set by the sync), or
+    the position's own status in FINISHED_POSITION_STATUSES (a null status counts as
+    open). Ordered by due date, undated last, then order number; the order is eager-loaded
+    because every option's label reads it."""
+    return (
+        db.query(CrmOrderPosition)
+        .join(CrmOrder, CrmOrderPosition.order_id == CrmOrder.id)
+        .options(joinedload(CrmOrderPosition.order))
+        .filter(
+            CrmOrder.is_closed.is_(False),
+            CrmOrderPosition.is_active.is_(True),
+            CrmOrderPosition.is_finished.is_(False),
+            or_(CrmOrderPosition.status.is_(None), CrmOrderPosition.status.notin_(FINISHED_POSITION_STATUSES)),
+        )
+        .order_by(CrmOrderPosition.due_date.is_(None), CrmOrderPosition.due_date, CrmOrder.custom_id, CrmOrderPosition.pos)
+    )
+
+
+def _parse_id_list(raw: str | None) -> list[int]:
+    """The hidden crm_position_ids field is a comma-separated list of CrmOrderPosition.id
     values, built client-side (request_form.html) as the requester adds tasks one at a
     time from the search box — never typed directly. Silently drops anything that isn't
     a plain int (a raw POST bypassing the JS) rather than 500ing; create_request() below
@@ -335,7 +350,7 @@ class _ValidatedStandardRequestFields(NamedTuple):
     Deployment form's task/client fields — the two routes submit the exact same fields,
     so this is shared rather than duplicated."""
 
-    deployable_tasks: list[DeployableTask]
+    positions: list[CrmOrderPosition]
     combined_task_id: str
     combined_module_name: str
     client: Client
@@ -346,41 +361,51 @@ class _ValidatedStandardRequestFields(NamedTuple):
 
 def _validate_standard_request_fields(
     db: Session,
-    deployable_task_ids: str | None,
+    crm_position_ids: str | None,
     client_id: str | None,
     new_client_name: str,
     git_branch: str,
     commit_hash: str,
     version: str,
+    already_stored_ids: frozenset[int] = frozenset(),
 ) -> _ValidatedStandardRequestFields | str:
     """Returns the validated/derived fields, or a plain error string to show the user."""
     task_id_error = (
         "Select at least one Task ID from the list below — type to search, then pick a "
         "suggestion; typed text that doesn't match one isn't a valid selection."
     )
-    task_ids = _parse_deployable_task_ids(deployable_task_ids)
-    if not task_ids:
+    position_ids = _parse_id_list(crm_position_ids)
+    if not position_ids:
         return task_id_error
 
-    # Looked up by DeployableTask.id (the CRM's own operation id, always unique) rather
-    # than the task's own task_id string — that string is NOT guaranteed unique across
-    # orders (see DeployableTask's docstring), so it can't safely be the lookup key here.
-    deployable_tasks = [db.get(DeployableTask, task_id) for task_id in task_ids]
-    if any(task is None or task.target_status != "PLANNED" for task in deployable_tasks):
-        return task_id_error
+    # Looked up by CrmOrderPosition.id (the CRM's own position id, always unique) rather
+    # than the order's PR-number, which is NOT unique across orders. A newly picked id
+    # must be on offer right now (pickable_positions_query); one already stored on the
+    # request being edited only has to exist — its order may have closed since, and a
+    # returned request must still be fixable and resubmittable.
+    pickable_ids = {
+        position_id
+        for (position_id,) in pickable_positions_query(db)
+        .filter(CrmOrderPosition.id.in_(position_ids))
+        .with_entities(CrmOrderPosition.id)
+    }
+    positions = [db.get(CrmOrderPosition, position_id) for position_id in position_ids]
+    for position_id, position in zip(position_ids, positions):
+        if position is None:
+            return task_id_error
+        if position_id not in pickable_ids and position_id not in already_stored_ids:
+            return task_id_error
 
-    # Multiple orders can be deployed together in one request, but only if they're all
-    # for the same client AND the same target (test/live) — a request has exactly one
-    # `environment`, so mixing a Test order with a Live one into it would silently deploy
-    # one of them to the wrong system. (request_form.html's JS already blocks both of
-    # these client-side; this is the server-side backstop.)
-    if len({task.client_name for task in deployable_tasks}) > 1:
+    # Multiple positions can be deployed together in one request, but only for the same
+    # client (request_form.html's JS blocks this too; this is the server-side backstop).
+    # There's deliberately no same-Test/Live rule any more: positions don't carry a
+    # system (the CRM's operation names that used to encode it changed), and the
+    # request's one Environment is chosen by the requester.
+    if len({position.client_name for position in positions}) > 1:
         return "All selected Task IDs must belong to the same client."
-    if len({task.target for task in deployable_tasks}) > 1:
-        return "All selected Task IDs must be for the same system (Test or Live)."
 
-    combined_task_id = ", ".join(task.task_id for task in deployable_tasks)
-    combined_module_name = ", ".join(task.item_name or "?" for task in deployable_tasks)
+    combined_task_id = ", ".join(position.order.custom_id for position in positions)
+    combined_module_name = ", ".join(position.item_name or "?" for position in positions)
 
     git_branch = git_branch.strip()
     commit_hash = commit_hash.strip()
@@ -405,7 +430,7 @@ def _validate_standard_request_fields(
         return 'Select a client, or choose "+ Add new client".'
 
     return _ValidatedStandardRequestFields(
-        deployable_tasks=deployable_tasks,
+        positions=positions,
         combined_task_id=combined_task_id,
         combined_module_name=combined_module_name,
         client=client,
@@ -486,10 +511,10 @@ def create_request(
     request: Request,
     db: Session = Depends(get_db),
     current_user: User = Depends(require_login),
-    # Comma-separated DeployableTask.id values — see _parse_deployable_task_ids() above.
+    # Comma-separated CrmOrderPosition.id values — see _parse_id_list() above.
     # A plain str (not list[int] = Form(...)) so a blank/missing field re-renders the
     # friendlier "select a task" error below instead of a raw 422.
-    deployable_task_ids: str | None = Form(None),
+    crm_position_ids: str | None = Form(None),
     # Same reasoning: an empty-string value (e.g. a raw POST bypassing the <select>'s
     # `required` attribute) is parsed as None by Starlette's form handling, which would
     # otherwise 422 before ever reaching the friendlier "select a client" error below.
@@ -510,7 +535,7 @@ def create_request(
         return templates.TemplateResponse(request, "request_form.html", context, status_code=400)
 
     result = _validate_standard_request_fields(
-        db, deployable_task_ids, client_id, new_client_name, git_branch, commit_hash, version
+        db, crm_position_ids, client_id, new_client_name, git_branch, commit_hash, version
     )
     if isinstance(result, str):
         return rerender(result)
@@ -518,7 +543,7 @@ def create_request(
     new_request = DeploymentRequest(
         task_id=result.combined_task_id,
         module_name=result.combined_module_name,
-        deployable_task_ids=",".join(str(task.id) for task in result.deployable_tasks),
+        crm_position_ids=",".join(str(position.id) for position in result.positions),
         client_id=result.client.id,
         environment=environment,
         server=server.strip() or None,
@@ -1323,24 +1348,21 @@ def _edit_request_context(
     if deployment_request.request_type == RequestType.db_dump_restore:
         return base_context
 
-    original_task_ids = _parse_deployable_task_ids(deployment_request.deployable_task_ids)
-    original_tasks = [db.get(DeployableTask, task_id) for task_id in original_task_ids]
-    original_tasks = [task for task in original_tasks if task is not None]
+    # Old requests reach this column through the one-off `backfill-crm-orders` command;
+    # one that couldn't be mapped has none, and simply opens with an empty picker.
+    original_positions = [
+        db.get(CrmOrderPosition, position_id) for position_id in _parse_id_list(deployment_request.crm_position_ids)
+    ]
+    original_positions = [position for position in original_positions if position is not None]
 
-    # The picker needs both: every currently-PLANNED task (so the requester can still swap
-    # in a different one, same as on creation) and whichever originally-selected tasks
-    # aren't currently PLANNED anymore (so they still show up as already-selected instead
-    # of silently vanishing from the list) — submitting still re-checks PLANNED status
-    # regardless, same as create_request, so a stale one can't sneak through.
-    combined_by_id = {
-        task.id: task
-        for task in db.query(DeployableTask)
-        .filter(DeployableTask.target_status == "PLANNED")
-        .order_by(DeployableTask.due_date)
-        .all()
-    }
-    for task in original_tasks:
-        combined_by_id.setdefault(task.id, task)
+    # The picker needs both: every position on offer (so the requester can still swap in
+    # a different one, same as on creation) and whichever originally-selected positions
+    # aren't on offer anymore (order closed since, say) so they still show up as selected
+    # instead of silently vanishing — _validate_standard_request_fields() accepts those
+    # stored ids on save for the same reason.
+    combined_by_id = {position.id: position for position in pickable_positions_query(db).all()}
+    for position in original_positions:
+        combined_by_id.setdefault(position.id, position)
 
     # Same "still show it if it's the original selection" rule as combined_by_id above,
     # for the Client dropdown: an active clients list, plus this request's own client
@@ -1354,16 +1376,10 @@ def _edit_request_context(
         "current_user": current_user,
         "deployment_request": deployment_request,
         "clients": clients,
-        "deployable_tasks": list(combined_by_id.values()),
+        "positions": list(combined_by_id.values()),
         "initial_selected_tasks": [
-            {
-                "id": task.id,
-                "clientName": task.client_name or "",
-                "target": task.target,
-                "label": f"{task.task_id} — {task.item_name or '?'} ({task.client_name or 'internal'}, "
-                f"{task.target.capitalize()})",
-            }
-            for task in original_tasks
+            {"id": position.id, "clientName": position.client_name or "", "label": position.label}
+            for position in original_positions
         ],
         "new_client_value": NEW_CLIENT_VALUE,
         "environments": list(DeploymentEnvironment),
@@ -1396,7 +1412,7 @@ def edit_request(
     # test_local/db_dump_restore POST never submits these (request_edit.html only
     # renders the field block for the request's own type) and a required Form() would
     # 422 before validation ever gets a chance to dispatch on request_type below.
-    deployable_task_ids: str | None = Form(None),
+    crm_position_ids: str | None = Form(None),
     client_id: str | None = Form(None),
     new_client_name: str = Form(""),
     environment: DeploymentEnvironment | None = Form(None),
@@ -1445,7 +1461,14 @@ def edit_request(
 
     else:
         result = _validate_standard_request_fields(
-            db, deployable_task_ids, client_id, new_client_name, git_branch or "", commit_hash or "", version or ""
+            db,
+            crm_position_ids,
+            client_id,
+            new_client_name,
+            git_branch or "",
+            commit_hash or "",
+            version or "",
+            already_stored_ids=frozenset(_parse_id_list(deployment_request.crm_position_ids)),
         )
         if isinstance(result, str):
             return rerender(result)
@@ -1454,7 +1477,7 @@ def edit_request(
 
         deployment_request.task_id = result.combined_task_id
         deployment_request.module_name = result.combined_module_name
-        deployment_request.deployable_task_ids = ",".join(str(task.id) for task in result.deployable_tasks)
+        deployment_request.crm_position_ids = ",".join(str(position.id) for position in result.positions)
         deployment_request.client_id = result.client.id
         deployment_request.environment = environment
         deployment_request.server = (server or "").strip() or None

@@ -33,6 +33,10 @@ class Settings(BaseSettings):
     task_api_deployable_hall_id: int = 5
     task_api_deployable_machine_group_id: int = 13
 
+    # /planvisu/orders/list (the orders import) is scoped by plant, not by team — every
+    # team's orders are imported. plantId=1 is what the CRM's own PlanVisu page sends.
+    task_api_plant_id: int = 1
+
     # Bitbucket Cloud REST API — backs the Release Tracker's "current version at
     # main" snapshot (docs/superpowers/specs/2026-08-27-release-tracker-design.md).
     # A Repository or Workspace Access Token (bearer, no username) — confirmed
