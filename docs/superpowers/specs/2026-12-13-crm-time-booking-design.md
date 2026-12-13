@@ -223,10 +223,12 @@ New route `POST /requests/{id}/crm-time/retry`, gated by `require_deploy_team_me
 touched. Recomputes the payload from current data (so a fixed email/project is picked up)
 except `hours`, which stays as stored.
 
-UI: on a completed request's row, when any booking is `failed` or `over_limit`, show an
-`.st-tag.st-negative` "Time not booked" whose `title` carries the reason(s), and a
-**Retry** button (`.btn.btn-lite`; label "Book anyway" when every unbooked row is
-`over_limit`). Successful bookings show nothing. *(Claude's call: failure-only display,
+UI: on a completed request's row, when any booking is `failed` or `over_limit`, show a red
+warning marker beside the "Deployed" tag (`.crm-time-unbooked`, screen-reader text "Time not
+booked", reason(s) in its `title`) and a **Retry** icon button in the Action column (label
+"Book anyway" when every unbooked row is `over_limit`). *(Changed from a second
+`.st-tag` after the browser check: two tags clip each other in the fixed-width Status
+column.)* Successful bookings show nothing. *(Claude's call: failure-only display,
 per "only used for booking".)* Check both themes.
 
 ### 6. Settings (`app/config.py` + `.env.example`)

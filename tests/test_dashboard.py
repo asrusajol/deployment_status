@@ -3512,3 +3512,185 @@ def test_new_request_form_system_hint_does_not_promise_a_prefill(web):
     assert "Pre-fills from the selected Task ID" not in system_field
     assert "Choose Test or Live yourself" in system_field
     assert "Type to search open CRM orders" in html
+
+
+# --- CRM time booking on Deployed (docs/superpowers/specs/2026-12-13-crm-time-booking-design.md)
+
+from app.main import app as fastapi_app  # noqa: E402
+from app.models.crm_time_booking import CrmTimeBooking  # noqa: E402
+from app.routers.dashboard import get_crm_provider_factory  # noqa: E402
+from app.services.task_source import OrderProjectInfo  # noqa: E402
+
+
+class _FakeCrm:
+    def __init__(self):
+        self.booked = []
+
+    def lookup_order_projects(self, orders):
+        return {order_id: OrderProjectInfo(None, None, None) for order_id in orders}
+
+    def book_time(self, payload):
+        self.booked.append(payload)
+
+
+def _booking_on(crm, path="/time-visu/external-bookings"):
+    settings = get_settings().model_copy(update={"task_api_time_booking_path": path})
+    fastapi_app.dependency_overrides[get_settings] = lambda: settings
+    fastapi_app.dependency_overrides[get_crm_provider_factory] = lambda: (lambda: crm)
+
+
+def _seed_bookable_request(session):
+    _seed_in_progress_standard_request(session)
+    order = CrmOrder(
+        id=1, custom_id="PR-04100", project_custom_id="P106", project_checked_at=datetime(2026, 12, 13)
+    )
+    order.positions = [CrmOrderPosition(id=10, pos="10")]
+    session.add(order)
+    deployer = session.get(User, 3)
+    deployer.email, deployer.source_system_id = "deployer@example.com", "101088"
+    make_user(
+        session, id=4, name="Finisher", username="finisher", password=DEFAULT_TEST_PASSWORD,
+        machine_group_id=DEPLOY_TEAM_MACHINE_GROUP_ID,
+    )
+    finisher = session.get(User, 4)
+    finisher.email, finisher.source_system_id = "finisher@example.com", "101099"
+    session.get(DeploymentRequest, 1).crm_position_ids = "10"
+    session.commit()
+
+
+def test_deploy_books_time_for_whoever_clicked_deployed(web):
+    client, session = web
+    _seed_bookable_request(session)  # Start was clicked by "Deployer" (id 3)
+    crm = _FakeCrm()
+    _booking_on(crm)
+    login_as(client, "finisher")
+
+    response = client.post("/requests/1/deploy", data={"current_version": "2026.34.34"}, follow_redirects=True)
+
+    assert session.get(DeploymentRequest, 1).status == RequestStatus.completed
+    assert [(p["user_email"], p["machine_custom_id"], p["project_custom_id"]) for p in crm.booked] == [
+        ("finisher@example.com", "101099", "P106")
+    ]
+    assert "time booked (0.25 h)" in response.text
+
+
+def test_deploy_books_nothing_while_the_booking_path_is_unset(web):
+    client, session = web
+    _seed_bookable_request(session)
+    crm = _FakeCrm()
+    fastapi_app.dependency_overrides[get_crm_provider_factory] = lambda: (lambda: crm)
+    login_as(client, "deployer")
+
+    client.post("/requests/1/deploy", data={"current_version": "2026.34.34"})
+
+    assert crm.booked == []
+    assert session.query(CrmTimeBooking).count() == 0
+
+
+def test_deploy_still_completes_when_time_booking_blows_up(web, monkeypatch):
+    client, session = web
+    _seed_bookable_request(session)
+    _booking_on(_FakeCrm())
+
+    def _boom(*args, **kwargs):
+        raise RuntimeError("unexpected")
+
+    monkeypatch.setattr("app.routers.dashboard.book_request_time", _boom)
+    login_as(client, "deployer")
+
+    response = client.post("/requests/1/deploy", data={"current_version": "2026.34.34"}, follow_redirects=False)
+
+    assert response.status_code == 303
+    session.expire_all()
+    assert session.get(DeploymentRequest, 1).status == RequestStatus.completed
+
+
+def _seed_failed_booking(session, status="failed", error="CRM returned 500: boom"):
+    _seed_bookable_request(session)
+    request = session.get(DeploymentRequest, 1)
+    request.status = RequestStatus.completed
+    execution = session.query(DeploymentExecution).filter_by(request_id=1).one()
+    execution.completed_at, execution.status = execution.started_at, ExecutionStatus.completed
+    session.add(
+        CrmTimeBooking(
+            request_id=1, project_custom_id="P106", booked_for_user_id=4, hours=0.25,
+            status=status, error=error, attempts=1,
+        )
+    )
+    session.commit()
+
+
+def _requests_table(text):
+    # Assert on the table, not the whole page: the page also carries JSON blobs.
+    return text[text.index("<table"):text.rindex("</table>")]
+
+
+def test_a_failed_booking_shows_time_not_booked_and_retry_to_the_deploy_team(web):
+    client, session = web
+    _seed_failed_booking(session)
+    login_as(client, "deployer")
+
+    table = _requests_table(client.get("/requests?status=completed").text)
+
+    assert "Time not booked" in table
+    assert "CRM returned 500: boom" in table
+    assert 'action="/requests/1/crm-time/retry"' in table
+
+
+def test_a_failed_booking_shows_no_retry_to_the_requester(web):
+    client, session = web
+    _seed_failed_booking(session)
+    login_as(client, "requester")
+
+    table = _requests_table(client.get("/requests?status=completed").text)
+
+    assert "Time not booked" in table
+    assert "/crm-time/retry" not in table
+
+
+def test_an_over_limit_booking_offers_book_anyway(web):
+    client, session = web
+    _seed_failed_booking(session, status="over_limit", error="duration 15.5 h exceeds 8 h")
+    login_as(client, "deployer")
+
+    table = _requests_table(client.get("/requests?status=completed").text)
+
+    assert "Book anyway" in table
+
+
+def test_a_booked_request_shows_nothing_about_time(web):
+    client, session = web
+    _seed_failed_booking(session, status="booked", error=None)
+    login_as(client, "deployer")
+
+    table = _requests_table(client.get("/requests?status=completed").text)
+
+    assert "Time not booked" not in table and "/crm-time/retry" not in table
+
+
+def test_retry_resends_the_failed_booking_for_the_original_person(web):
+    client, session = web
+    _seed_failed_booking(session)
+    crm = _FakeCrm()
+    _booking_on(crm)
+    login_as(client, "deployer")  # not the person who clicked Deployed (finisher, id 4)
+
+    response = client.post("/requests/1/crm-time/retry", follow_redirects=True)
+
+    assert [p["user_email"] for p in crm.booked] == ["finisher@example.com"]
+    session.expire_all()
+    assert session.query(CrmTimeBooking).one().status == "booked"
+    assert "time booked (0.25 h)" in response.text
+
+
+def test_retry_is_refused_to_anyone_outside_the_deploy_team(web):
+    client, session = web
+    _seed_failed_booking(session)
+    crm = _FakeCrm()
+    _booking_on(crm)
+    login_as(client, "requester")
+
+    response = client.post("/requests/1/crm-time/retry", follow_redirects=False)
+
+    assert response.status_code == 403
+    assert crm.booked == []

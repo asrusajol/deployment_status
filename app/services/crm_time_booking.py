@@ -160,10 +160,11 @@ def book_request_time(
         row = row_for(project_custom_id)
         if row.status == BOOKED:
             continue
-        row.hours = hours
-        if hours > settings.crm_time_booking_max_hours and not (force and row.status == OVER_LIMIT):
+        # A Retry sends what was recorded at Deployed, not a recomputation.
+        row_hours = float(row.hours)
+        if row_hours > settings.crm_time_booking_max_hours and not (force and row.status == OVER_LIMIT):
             row.status = OVER_LIMIT
-            row.error = f"duration {hours:g} h exceeds {settings.crm_time_booking_max_hours:g} h"
+            row.error = f"duration {row_hours:g} h exceeds {settings.crm_time_booking_max_hours:g} h"
             continue
         if not user or not user.email or not user.source_system_id:
             missing = "no email" if not (user and user.email) else "no CRM machine id"
@@ -177,7 +178,7 @@ def book_request_time(
             "machine_custom_id": user.source_system_id,
             "activity": settings.crm_time_booking_activity,
             "date": booking_date(execution.completed_at, settings.crm_time_booking_timezone),
-            "hours": hours,
+            "hours": row_hours,
             "comment": booking_comment(deployment_request.id, order_custom_ids, deployment_request.environment),
         }
         row.attempts = (row.attempts or 0) + 1
@@ -197,7 +198,6 @@ def book_request_time(
     stale = existing.get(None)
     if lookup_error:
         row = row_for(None)
-        row.hours = hours
         row.status = FAILED
         row.error = lookup_error
         row.attempts = (row.attempts or 0) + 1

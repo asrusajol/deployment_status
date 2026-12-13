@@ -315,3 +315,16 @@ def _seed_second_failed(db):
     )
     db.commit()
     return request
+
+
+def test_retry_sends_the_hours_stored_on_the_booking(db):
+    rejected = httpx.ConnectError("down")
+    request = _seed(db)
+    crm = FakeCrm(book_errors=[rejected])
+    book_request_time(db, request, booked_for_id=3, provider_factory=lambda: crm, settings=ON)
+    _rows(db)["P106"].hours = 3.0
+    db.commit()
+
+    retry_request_time(db, request, provider_factory=lambda: crm, settings=ON)
+
+    assert [p["hours"] for p in crm.booked] == [3.0]

@@ -23,7 +23,8 @@ import json
 import math
 from datetime import datetime, timezone
 from io import BytesIO
-from typing import NamedTuple
+import logging
+from typing import Callable, NamedTuple
 from urllib.parse import quote
 
 from fastapi import APIRouter, Depends, Form, HTTPException, Request
@@ -71,6 +72,7 @@ from app.services.dashboard import clients_with_deployments, current_deployment_
 from app.services import overview, request_query
 from app.services.export import rows_to_xlsx
 from app.services.release_tracker import current_version_for, record_client_deploy
+from app.services.crm_time_booking import book_request_time, retry_request_time
 from app.services.sync import sync_crm_orders
 from app.services.task_source import InHouseTaskSourceProvider
 from app.static_version import STATIC_VERSION
@@ -793,6 +795,8 @@ def list_requests(
             # Every row with confirmations renders its audit dialog — N+1 otherwise.
             selectinload(DeploymentRequest.checklist_confirmations).joinedload(ChecklistConfirmation.confirmer),
             selectinload(DeploymentRequest.checklist_confirmations).joinedload(ChecklistConfirmation.item),
+            # Every completed row checks its bookings for the "Time not booked" tag.
+            selectinload(DeploymentRequest.crm_time_bookings),
         )
         # Oldest-first (unless a column is sorted), same as the open-work ordering
         # below (_requests_ordering) — the one waiting longest is the one most likely
@@ -820,6 +824,8 @@ def list_requests(
             # Every row with confirmations renders its audit dialog — N+1 otherwise.
             selectinload(DeploymentRequest.checklist_confirmations).joinedload(ChecklistConfirmation.confirmer),
             selectinload(DeploymentRequest.checklist_confirmations).joinedload(ChecklistConfirmation.item),
+            # Every completed row checks its bookings for the "Time not booked" tag.
+            selectinload(DeploymentRequest.crm_time_bookings),
         )
         # Ordered (in _search) before the offset/limit below, so an old open request
         # lands on page 1 rather than only being hoisted within the page it sat on.
@@ -1274,6 +1280,27 @@ def start_request(
     return RedirectResponse(url="/requests", status_code=303)
 
 
+logger = logging.getLogger(__name__)
+
+
+def get_crm_provider_factory(settings: Settings = Depends(get_settings)) -> Callable[[], InHouseTaskSourceProvider]:
+    """A factory, not a provider: building one raises when the CRM isn't configured, and
+    that must surface as a failed booking, not as a 500 before Deployed even runs. Tests
+    override this to swap in a fake CRM."""
+    return lambda: InHouseTaskSourceProvider(settings)
+
+
+def _book_time_safely(book, *args, **kwargs) -> str:
+    """Run a booking and return the toast suffix. The request is already committed as
+    completed when this runs, so nothing here may turn that into an error page."""
+    try:
+        outcome = book(*args, **kwargs)
+    except Exception as exc:
+        logger.exception("CRM time booking failed unexpectedly")
+        return f" — time not booked: {exc}"
+    return f" — {outcome.toast_suffix()}" if outcome else ""
+
+
 @router.post("/requests/{request_id}/deploy")
 def deploy_request(
     request: Request,
@@ -1285,6 +1312,8 @@ def deploy_request(
     # pair, so this field is simply ignored for them (Form(None), not Form(...),
     # so their bare-submit button — which never sends this field — still works).
     current_version: str | None = Form(None),
+    settings: Settings = Depends(get_settings),
+    crm_provider_factory: Callable[[], InHouseTaskSourceProvider] = Depends(get_crm_provider_factory),
 ):
     deployment_request = _get_request_or_404(db, request_id)
     if deployment_request.status != RequestStatus.in_progress:
@@ -1326,7 +1355,36 @@ def deploy_request(
         )
 
     db.commit()
-    toast.toast(request, f"Request #{request_id} marked as deployed — " + ("history and release tracker updated" if uses_release_tracker else "history updated"))
+    # After the commit: the completion stands whatever the CRM does. Booked for whoever
+    # clicked Deployed (decided with the user), for Start → Deployed.
+    booking_note = _book_time_safely(
+        book_request_time, db, deployment_request, booked_for_id=current_user.id,
+        provider_factory=crm_provider_factory, settings=settings,
+    )
+    toast.toast(request, f"Request #{request_id} marked as deployed — " + ("history and release tracker updated" if uses_release_tracker else "history updated") + booking_note)
+    manager.notify()
+    return RedirectResponse(url="/requests", status_code=303)
+
+
+@router.post("/requests/{request_id}/crm-time/retry")
+def retry_crm_time(
+    request: Request,
+    request_id: int,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_deploy_team_member),
+    settings: Settings = Depends(get_settings),
+    crm_provider_factory: Callable[[], InHouseTaskSourceProvider] = Depends(get_crm_provider_factory),
+):
+    """Retry / Book anyway for a completed request's unbooked time. Still booked for whoever
+    clicked Deployed, not whoever clicks Retry."""
+    deployment_request = _get_request_or_404(db, request_id)
+    if deployment_request.status != RequestStatus.completed or not deployment_request.unbooked_crm_time_bookings:
+        raise HTTPException(status_code=409, detail="Nothing to book for this request")
+    note = _book_time_safely(
+        retry_request_time, db, deployment_request, provider_factory=crm_provider_factory, settings=settings
+    )
+    fallback = " — nothing to book" if settings.task_api_time_booking_path else " — time booking is switched off"
+    toast.toast(request, f"Request #{request_id}" + (note or fallback))
     manager.notify()
     return RedirectResponse(url="/requests", status_code=303)
 

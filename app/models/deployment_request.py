@@ -192,6 +192,12 @@ class DeploymentRequest(Base):
     crm_time_bookings = relationship("CrmTimeBooking", back_populates="request", order_by="CrmTimeBooking.id")
 
     @property
+    def unbooked_crm_time_bookings(self) -> list:
+        """Bookings that failed or are held over the hour limit — drive the request row's
+        "Time not booked" tag and Retry button."""
+        return [booking for booking in self.crm_time_bookings if booking.status != "booked"]
+
+    @property
     def current_executor(self) -> "User | None":
         """Who's actually handling this request right now, if anyone.
 

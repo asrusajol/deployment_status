@@ -23,7 +23,9 @@ Request form, and write into local Postgres tables that the pages then read.
 | Trigger | Schedule | Calls, in order | Writes |
 |---|---|---|---|
 | `app.cli sync-roster` | cron `0 6 * * *` (README) | CRM login → `MachineGroups` → `Machines` → `Users` (contacts) → `Users` (team leads) → `Customers` | `teams`, `users`, `clients` |
-| `app.cli sync-orders` (alias `deployable-tasks`) | cron `*/5 * * * *` | CRM login → `planvisu/orders/list?status=active` (paged) | `crm_orders`, `crm_order_positions` |
+| `app.cli sync-orders` (alias `deployable-tasks`) | cron `*/5 * * * *` | CRM login → `planvisu/orders/list?status=active` (paged) → `Tasks` / `ProdOrders` / `Projects` lookups for orders not checked yet | `crm_orders`, `crm_order_positions` |
+| `POST /requests/{id}/deploy` (Mark Deployed) | on click, deploy team; **only when `TASK_API_TIME_BOOKING_PATH` is set** | lookups for any unchecked order of the request → one booking `POST` per project | `crm_orders`, `crm_time_bookings` |
+| `POST /requests/{id}/crm-time/retry` | on click, deploy team | same as above, unbooked rows only | `crm_time_bookings` |
 | `app.cli sync-bitbucket-main` | cron `*/5 * * * *` | Bitbucket `src/…/release.json` → `pullrequests` | `bitbucket_main_branch_status` (row id=1) |
 | `app.cli backfill-crm-orders` | one-off, after the crm_orders migration | CRM login → `planvisu/orders/list?status=all` (paged) | `crm_orders`, `crm_order_positions`, `deployment_requests.crm_position_ids` |
 | `POST /requests/new/sync-deployable-tasks` | on click, any logged-in user | same as `sync-orders` | same as `sync-orders` |
@@ -294,6 +296,53 @@ missing from the fetch are marked `is_active = false`, never deleted. Only on a
 Everything commits in one transaction at the end, so a failed fetch writes nothing. The
 CLI exits **1** when the fetch was incomplete. The backfill writes nothing at all unless
 its `status=all` fetch is complete.
+
+### Task / project lookups → `crm_orders.task_custom_id`, `project_custom_id`
+
+After each orders sync (and at Mark Deployed for an order not looked up yet), for every
+open order whose `project_checked_at` is empty. Ids go in chunks of 40 as
+`id eq 1 or id eq 2 …`; `in` and `$expand` are deliberately not used (unconfirmed on this
+OData server).
+
+| Call | `$select` | Read |
+|---|---|---|
+| `GET {root}/odata/Tasks?$filter=id eq …` (orders whose `source_type` is `App\Models\TaskVisu\Task`; `source_id` = task id) | `id,custom_id,project_id` | task custom id, its project id |
+| `GET {root}/odata/ProdOrders?$filter=id eq …` | `id,project_id` | the order's own project (fallback) |
+| `GET {root}/odata/Projects?$filter=id eq …` | `id,custom_id` | project custom id, e.g. `P106` |
+
+Project = the task's project, else the order's own. A failed lookup never undoes the
+orders sync: the orders stay synced, the CLI prints `Task/project lookup failed: …` and
+exits 1, and those orders are looked up again next run.
+
+Example (first chunk):
+
+```
+http://crm.test.local/odata/Tasks?%24filter=id+eq+4523+or+id+eq+4530&%24select=id%2Ccustom_id%2Cproject_id&%24top=100&%24skip=0
+```
+
+### `POST {base}{TASK_API_TIME_BOOKING_PATH}` → time booking (pending endpoint)
+
+**The endpoint is still being built on the CRM side.** Booking stays off until
+`TASK_API_TIME_BOOKING_PATH` is set. Bearer token from `/login` (assumed, to confirm);
+**10 s** timeout; any non-2xx counts as failed.
+
+```json
+{
+  "type": "EMPLOYEE_MACHINE",
+  "user_email": "<email of whoever clicked Deployed>",
+  "project_custom_id": "P106",
+  "machine_custom_id": "<their CRM Machines custom_id>",
+  "activity": "RGM",
+  "date": "2026-12-13",
+  "hours": 1.75,
+  "comment": "Deployment request #1234 (PR-04100, Live) from DevOps"
+}
+```
+
+One call per distinct project behind the request, each with the full hours (Start →
+Deployed, rounded up to 0.25 h). Over `CRM_TIME_BOOKING_MAX_HOURS` (8) nothing is sent
+until someone clicks "Book anyway". Each outcome is a `crm_time_bookings` row
+(`booked` / `failed` / `over_limit`); failures show "Time not booked" with Retry.
 
 ### Defined but not called
 
