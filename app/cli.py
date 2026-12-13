@@ -194,7 +194,10 @@ def cmd_sync_orders(_args: argparse.Namespace) -> None:
         f"Synced {result.open_count} open orders ({result.created} new, {result.updated} updated, "
         f"{result.closed} closed) — API total {result.total_reported}, complete: {'yes' if result.complete else 'no'}"
     )
-    if not result.complete:
+    if result.project_lookup_error:
+        # Exit 1 so cron mail shows it; the unchecked orders are looked up again next run.
+        print(f"Task/project lookup failed: {result.project_lookup_error}")
+    if not result.complete or result.project_lookup_error:
         sys.exit(1)
 
 

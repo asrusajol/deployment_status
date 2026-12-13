@@ -268,6 +268,9 @@ class CrmOrderSyncResult:
     closed: int
     total_reported: int  # the CRM's own @total — compare against PlanVisu's "Orders(N)"
     complete: bool
+    # Set when the task/project lookup after the sync failed. The orders themselves are
+    # synced either way; the unchecked ones are simply looked up again next run.
+    project_lookup_error: str | None = None
 
     @property
     def open_count(self) -> int:
@@ -288,6 +291,9 @@ def upsert_crm_order(db: Session, info: CrmOrderInfo, now: datetime) -> bool:
         order = CrmOrder(id=info.id, first_seen_at=now)
         db.add(order)
 
+    if created or (order.source_type, order.source_id) != (info.source_type, info.source_id):
+        # A new order, or one now pointing at a different task: its project must be (re)looked up.
+        order.project_checked_at = None
     order.custom_id = info.custom_id
     order.name = info.name
     order.customer_crm_id = info.customer_crm_id
@@ -327,6 +333,30 @@ def upsert_crm_order(db: Session, info: CrmOrderInfo, now: datetime) -> bool:
     return created
 
 
+# The PHP class the CRM stores in prod_orders.source_type for orders created from a task
+# (ProdOrderSourceType::TASK = Task::class) — source_id is then the task's id.
+CRM_TASK_SOURCE_TYPE = "App\\Models\\TaskVisu\\Task"
+
+
+def resolve_order_projects(db: Session, provider: TaskSourceProvider, orders: list[CrmOrder], now: datetime) -> None:
+    """Look up each order's task and project in the CRM and store them on the order
+    (docs/superpowers/specs/2026-12-13-crm-time-booking-design.md). Raises if the CRM
+    lookup fails, leaving the orders untouched; the caller commits."""
+    if not orders:
+        return
+    found = provider.lookup_order_projects(
+        {order.id: order.source_id if order.source_type == CRM_TASK_SOURCE_TYPE else None for order in orders}
+    )
+    for order in orders:
+        info = found.get(order.id)
+        if info is None:
+            continue
+        order.task_custom_id = info.task_custom_id
+        order.project_crm_id = info.project_crm_id
+        order.project_custom_id = info.project_custom_id
+        order.project_checked_at = now
+
+
 def sync_crm_orders(db: Session, provider: TaskSourceProvider) -> CrmOrderSyncResult:
     """Mirror every open CRM order (all teams) and its positions from /planvisu/orders/list.
 
@@ -362,8 +392,21 @@ def sync_crm_orders(db: Session, provider: TaskSourceProvider) -> CrmOrderSyncRe
         db.rollback()
         raise
 
+    # After the orders commit, never inside it: a failing lookup must not undo the sync.
+    project_lookup_error = None
+    unchecked = (
+        db.query(CrmOrder).filter(CrmOrder.is_closed.is_(False), CrmOrder.project_checked_at.is_(None)).all()
+    )
+    try:
+        resolve_order_projects(db, provider, unchecked, now)
+        db.commit()
+    except Exception as exc:
+        db.rollback()
+        project_lookup_error = f"{type(exc).__name__}: {exc}"
+
     return CrmOrderSyncResult(
-        created=created, updated=updated, closed=closed, total_reported=fetch.total, complete=fetch.complete
+        created=created, updated=updated, closed=closed, total_reported=fetch.total, complete=fetch.complete,
+        project_lookup_error=project_lookup_error,
     )
 
 

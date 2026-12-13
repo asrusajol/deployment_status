@@ -775,6 +775,7 @@ def test_sync_deployable_tasks_now_shows_success_notice(web, monkeypatch):
 
     class FakeResult:
         open_count = 5
+        project_lookup_error = None
 
     monkeypatch.setattr("app.routers.dashboard.sync_crm_orders", lambda db, provider: FakeResult())
 
@@ -784,6 +785,24 @@ def test_sync_deployable_tasks_now_shows_success_notice(web, monkeypatch):
     assert response.headers["location"] == "/requests/new?synced=5"
     follow_up = client.get(response.headers["location"])
     assert "Synced 5 open orders from the CRM." in follow_up.text
+
+
+def test_sync_deployable_tasks_now_warns_when_the_project_lookup_failed(web, monkeypatch):
+    client, session = web
+    make_user(session, id=1, name="Rajib Ahamad", username="rajib", password=DEFAULT_TEST_PASSWORD)
+    session.commit()
+    login_as(client, "rajib")
+
+    class FakeResult:
+        open_count = 5
+        project_lookup_error = "ConnectError: down"
+
+    monkeypatch.setattr("app.routers.dashboard.sync_crm_orders", lambda db, provider: FakeResult())
+
+    response = client.post("/requests/new/sync-deployable-tasks", follow_redirects=True)
+
+    assert "Synced 5 open orders from the CRM." in response.text
+    assert "task/project lookup failed: ConnectError: down" in response.text
 
 
 def test_sync_deployable_tasks_now_shows_error_on_failure(web, monkeypatch):

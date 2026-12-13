@@ -99,3 +99,16 @@ def test_backfill_cli_prints_summary(monkeypatch, capsys):
     app.cli.main()
 
     assert capsys.readouterr().out.strip() == "Backfill: 24 orders imported, 47 requests updated, skipped: 65"
+
+
+def test_sync_orders_warns_and_exits_nonzero_when_the_project_lookup_failed(cli, capsys):
+    run, _, state = cli
+    state["result"] = CrmOrderSyncResult(
+        created=0, updated=103, closed=0, total_reported=103, complete=True, project_lookup_error="ConnectError: down"
+    )
+    with pytest.raises(SystemExit) as excinfo:
+        run("sync-orders")
+    assert excinfo.value.code == 1
+    out = capsys.readouterr().out
+    assert "complete: yes" in out
+    assert "Task/project lookup failed: ConnectError: down" in out

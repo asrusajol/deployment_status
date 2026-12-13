@@ -41,6 +41,15 @@ class CrmOrder(Base):
     closed_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     first_seen_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     last_synced_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    # Task and project behind the order, for booking deploy time against the project
+    # (docs/superpowers/specs/2026-12-13-crm-time-booking-design.md). Not in the orders
+    # list response — filled by separate OData lookups (resolve_order_projects()).
+    task_custom_id: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    project_crm_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    project_custom_id: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    # Set when a lookup for this order succeeded, project found or not: the only way to
+    # tell "the CRM says no project" (skip the booking) from "never looked up" (look up now).
+    project_checked_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
 
     positions = relationship(
         "CrmOrderPosition", back_populates="order", order_by="CrmOrderPosition.pos", cascade="all, delete-orphan"

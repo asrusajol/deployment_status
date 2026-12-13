@@ -187,6 +187,9 @@ class DeploymentRequest(Base):
         back_populates="request",
         order_by="(ChecklistConfirmation.confirmed_at.desc(), ChecklistConfirmation.id)",
     )
+    # CRM time bookings made when this request was marked Deployed. The listing
+    # eager-loads it for the "Time not booked" tag.
+    crm_time_bookings = relationship("CrmTimeBooking", back_populates="request", order_by="CrmTimeBooking.id")
 
     @property
     def current_executor(self) -> "User | None":

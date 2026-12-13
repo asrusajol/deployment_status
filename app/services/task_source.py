@@ -159,6 +159,20 @@ class CrmOrderInfo:
 
 
 @dataclass
+class OrderProjectInfo:
+    """An order's task and project, as resolved by lookup_order_projects(). All None means
+    the lookup worked and the CRM simply has no task/project for that order."""
+
+    task_custom_id: str | None
+    project_crm_id: int | None
+    project_custom_id: str | None
+
+
+# Ids per `id eq … or …` filter, so a URL never grows past what a proxy accepts.
+ODATA_ID_CHUNK = 40
+
+
+@dataclass
 class OrdersFetch:
     orders: list[CrmOrderInfo]
     total: int  # the API's own @total on the first page
@@ -235,6 +249,10 @@ class TaskSourceProvider(Protocol):
 
     def list_orders(self, status: str = "active") -> OrdersFetch: ...
 
+    def lookup_order_projects(self, orders: dict[int, int | None]) -> dict[int, "OrderProjectInfo"]: ...
+
+    def book_time(self, payload: dict) -> None: ...
+
 
 def _extract_token(payload: dict) -> str:
     token = payload.get("token")
@@ -292,6 +310,7 @@ class InHouseTaskSourceProvider:
         self._deployable_hall_id = settings.task_api_deployable_hall_id
         self._deployable_machine_group_id = settings.task_api_deployable_machine_group_id
         self._plant_id = settings.task_api_plant_id
+        self._time_booking_path = settings.task_api_time_booking_path
         base_url = settings.task_api_base_url.rstrip("/")
         # 30 s, not 10: a /planvisu/orders/list page carries every position and operation
         # of 40 orders, noticeably heavier than the OData feeds this client was sized for.
@@ -383,6 +402,54 @@ class InHouseTaskSourceProvider:
             if len(page) < page_size:
                 return items
             skip += page_size
+
+    def _odata_rows_by_id(self, path: str, ids, select: str) -> dict[int, dict]:
+        """Fetch rows by id, chunked. Plain `id eq … or …`, deliberately not `in` or $expand:
+        neither is confirmed on this OData server (same caution as list_team_leads())."""
+        ids = sorted(set(ids))
+        rows: dict[int, dict] = {}
+        for start in range(0, len(ids), ODATA_ID_CHUNK):
+            chunk = ids[start : start + ODATA_ID_CHUNK]
+            id_filter = " or ".join(f"id eq {row_id}" for row_id in chunk)
+            for row in self._odata_get_all(path, {"$filter": id_filter, "$select": select}):
+                rows[row["id"]] = row
+        return rows
+
+    def lookup_order_projects(self, orders: dict[int, int | None]) -> dict[int, OrderProjectInfo]:
+        """Task and project for each order, keyed by order id.
+
+        `orders` maps each CRM order id to its source task id (None when the order was not
+        created from a task). The project is the task's, falling back to the order's own
+        project_id (decided with the user). Raises on any CRM error, so callers can tell
+        "no project" (in the result, all None) from "couldn't look it up" (exception).
+        """
+        tasks = self._odata_rows_by_id(
+            "/odata/Tasks", (task_id for task_id in orders.values() if task_id), "id,custom_id,project_id"
+        )
+        prod_orders = self._odata_rows_by_id("/odata/ProdOrders", orders.keys(), "id,project_id")
+        project_ids = {row.get("project_id") for row in [*tasks.values(), *prod_orders.values()]} - {None}
+        projects = self._odata_rows_by_id("/odata/Projects", project_ids, "id,custom_id")
+
+        result: dict[int, OrderProjectInfo] = {}
+        for order_id, task_id in orders.items():
+            task = tasks.get(task_id) if task_id else None
+            project_id = (task or {}).get("project_id") or prod_orders.get(order_id, {}).get("project_id")
+            project = projects.get(project_id) if project_id else None
+            result[order_id] = OrderProjectInfo(
+                task_custom_id=str(task["custom_id"]) if task and task.get("custom_id") else None,
+                project_crm_id=project_id if project else None,
+                project_custom_id=str(project["custom_id"]) if project else None,
+            )
+        return result
+
+    def book_time(self, payload: dict) -> None:
+        """POST one time booking. Raises on anything but 2xx (via _request).
+
+        10 s, not the client's 30: someone is waiting on the Deployed click.
+        """
+        if not self._time_booking_path:
+            raise RuntimeError("task_api_time_booking_path is not configured.")
+        self._request("POST", self._time_booking_path, json=payload, timeout=10.0)
 
     def get_task(self, task_id: str) -> TaskInfo | None:
         raise NotImplementedError(

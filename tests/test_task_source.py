@@ -697,3 +697,133 @@ def test_list_orders_is_incomplete_when_an_order_appears_mid_list_during_the_run
 
     fetch = _make_provider(handler).list_orders()
     assert fetch.complete is False
+
+
+# --- task/project lookup + time booking (docs/superpowers/specs/2026-12-13-crm-time-booking-design.md)
+
+from app.services.task_source import OrderProjectInfo  # noqa: E402
+
+
+def _odata_rows_by_id(request, rows):
+    # Serves `$filter=id eq 1 or id eq 2` lookups from a dict of rows keyed by id.
+    wanted = {int(part.split(" eq ")[1]) for part in request.url.params["$filter"].split(" or ")}
+    return httpx.Response(200, json={"value": [row for row_id, row in rows.items() if row_id in wanted]})
+
+
+def test_lookup_order_projects_prefers_the_task_project_and_falls_back_to_the_order():
+    calls = []
+
+    def handler(request):
+        if request.url.path == "/api/login":
+            return httpx.Response(200, json={"token": "tok-1"})
+        calls.append((request.url.path, request.url.params["$select"]))
+        if request.url.path == "/odata/Tasks":
+            return _odata_rows_by_id(request, {4523: {"id": 4523, "custom_id": "T-4523", "project_id": 9}})
+        if request.url.path == "/odata/ProdOrders":
+            return _odata_rows_by_id(
+                request, {1: {"id": 1, "project_id": 5}, 2: {"id": 2, "project_id": 5}, 3: {"id": 3, "project_id": None}}
+            )
+        if request.url.path == "/odata/Projects":
+            return _odata_rows_by_id(request, {9: {"id": 9, "custom_id": "P106"}, 5: {"id": 5, "custom_id": "P007"}})
+        raise AssertionError(f"unexpected call {request.url}")
+
+    provider = _make_provider(handler)
+    result = provider.lookup_order_projects({1: 4523, 2: None, 3: None})
+
+    assert result == {
+        1: OrderProjectInfo(task_custom_id="T-4523", project_crm_id=9, project_custom_id="P106"),
+        2: OrderProjectInfo(task_custom_id=None, project_crm_id=5, project_custom_id="P007"),
+        # Looked up fine, the CRM just has no project for it — still in the result.
+        3: OrderProjectInfo(task_custom_id=None, project_crm_id=None, project_custom_id=None),
+    }
+    assert calls == [
+        ("/odata/Tasks", "id,custom_id,project_id"),
+        ("/odata/ProdOrders", "id,project_id"),
+        ("/odata/Projects", "id,custom_id"),
+    ]
+
+
+def test_lookup_order_projects_chunks_long_id_lists():
+    filters = []
+
+    def handler(request):
+        if request.url.path == "/api/login":
+            return httpx.Response(200, json={"token": "tok-1"})
+        if request.url.path == "/odata/ProdOrders":
+            filters.append(request.url.params["$filter"])
+        return httpx.Response(200, json={"value": []})
+
+    provider = _make_provider(handler)
+    provider.lookup_order_projects({order_id: None for order_id in range(1, 42)})
+
+    assert len(filters) == 2
+    assert filters[0].startswith("id eq 1 or id eq 2 or ")
+    assert filters[1] == "id eq 41"
+
+
+def test_lookup_order_projects_raises_when_the_crm_fails():
+    def handler(request):
+        if request.url.path == "/api/login":
+            return httpx.Response(200, json={"token": "tok-1"})
+        return httpx.Response(500, json={"message": "boom"})
+
+    provider = _make_provider(handler)
+    with pytest.raises(httpx.HTTPStatusError):
+        provider.lookup_order_projects({1: 4523})
+
+
+def _make_booking_provider(handler):
+    settings = Settings(
+        task_api_base_url="http://crm.test.local/api",
+        task_api_username="ahamad",
+        task_api_password="placeholder",
+        task_api_time_booking_path="/time-visu/external-bookings",
+    )
+    client = httpx.Client(base_url=settings.task_api_base_url, transport=httpx.MockTransport(handler))
+    return InHouseTaskSourceProvider(settings, client=client)
+
+
+BOOKING = {
+    "type": "EMPLOYEE_MACHINE",
+    "user_email": "deployer@example.com",
+    "project_custom_id": "P106",
+    "machine_custom_id": "101088",
+    "activity": "RGM",
+    "date": "2026-12-13",
+    "hours": 2.5,
+    "comment": "Deployment request #1 (PR-04100, Live) from DevOps",
+}
+
+
+def test_book_time_posts_the_payload_with_the_bearer_token_and_a_short_timeout():
+    seen = {}
+
+    def handler(request):
+        if request.url.path == "/api/login":
+            return httpx.Response(200, json={"token": "tok-1"})
+        seen["method"] = request.method
+        seen["path"] = request.url.path
+        seen["auth"] = request.headers["Authorization"]
+        seen["body"] = json.loads(request.content)
+        seen["timeout"] = request.extensions["timeout"]["read"]
+        return httpx.Response(201, json={"message": "ok"})
+
+    _make_booking_provider(handler).book_time(BOOKING)
+
+    assert seen == {
+        "method": "POST",
+        "path": "/api/time-visu/external-bookings",
+        "auth": "Bearer tok-1",
+        "body": BOOKING,
+        "timeout": 10.0,
+    }
+
+
+def test_book_time_raises_on_a_rejected_booking():
+    def handler(request):
+        if request.url.path == "/api/login":
+            return httpx.Response(200, json={"token": "tok-1"})
+        return httpx.Response(422, json={"message": "Unknown project"})
+
+    with pytest.raises(httpx.HTTPStatusError):
+        _make_booking_provider(handler).book_time(BOOKING)

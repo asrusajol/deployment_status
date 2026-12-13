@@ -37,6 +37,18 @@ class Settings(BaseSettings):
     # team's orders are imported. plantId=1 is what the CRM's own PlanVisu page sends.
     task_api_plant_id: int = 1
 
+    # Time booking on Deployed (docs/superpowers/specs/2026-12-13-crm-time-booking-design.md).
+    # Path of the CRM's booking endpoint under task_api_base_url. Unset = booking is off: the
+    # endpoint was still being built when this shipped, so it must stay dormant until then.
+    task_api_time_booking_path: str | None = None
+    # "Will be defined later" (the user) — one code for every booking until then.
+    crm_time_booking_activity: str = "RGM"
+    # A deployment left open overnight must not book a day's worth of hours unseen: over this,
+    # the booking is held and flagged until someone confirms it.
+    crm_time_booking_max_hours: float = 8
+    # The container runs in UTC; the booking's date is the team's local day.
+    crm_time_booking_timezone: str = "Asia/Dhaka"
+
     # Bitbucket Cloud REST API — backs the Release Tracker's "current version at
     # main" snapshot (docs/superpowers/specs/2026-08-27-release-tracker-design.md).
     # A Repository or Workspace Access Token (bearer, no username) — confirmed

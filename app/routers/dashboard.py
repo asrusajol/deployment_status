@@ -303,7 +303,10 @@ def sync_deployable_tasks_now(
             url=f"/requests/new?sync_error={quote(f'Could not sync from the CRM: {exc}')}",
             status_code=303,
         )
-    return RedirectResponse(url=f"/requests/new?synced={result.open_count}", status_code=303)
+    url = f"/requests/new?synced={result.open_count}"
+    if result.project_lookup_error:
+        url += "&sync_error=" + quote(f"Orders synced, but the task/project lookup failed: {result.project_lookup_error}")
+    return RedirectResponse(url=url, status_code=303)
 
 
 def pickable_positions_query(db: Session):
