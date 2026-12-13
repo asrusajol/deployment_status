@@ -121,9 +121,11 @@ def book_request_time(
     )
     orders = list({position.order.id: position.order for position in positions}.values())
 
-    # Orders the sync hasn't looked up yet (created minutes ago, or its lookup failed).
+    # Orders the sync hasn't looked up yet (created minutes ago, or its lookup failed), and
+    # ones that had no project when checked — the task may have been given one since, and
+    # skipping them would book nothing without any sign. Only this request's orders, so cheap.
     lookup_error = None
-    unchecked = [order for order in orders if order.project_checked_at is None]
+    unchecked = [order for order in orders if order.project_checked_at is None or not order.project_custom_id]
     if unchecked:
         try:
             resolve_order_projects(db, get_provider(), unchecked, now)
@@ -162,7 +164,9 @@ def book_request_time(
             continue
         # A Retry sends what was recorded at Deployed, not a recomputation.
         row_hours = float(row.hours)
-        if row_hours > settings.crm_time_booking_max_hours and not (force and row.status == OVER_LIMIT):
+        # Retry sends every row someone has already seen unbooked — including a Book anyway
+        # that then failed. A row new on this attempt is still held if it's over the limit.
+        if row_hours > settings.crm_time_booking_max_hours and not (force and project_custom_id in existing):
             row.status = OVER_LIMIT
             row.error = f"duration {row_hours:g} h exceeds {settings.crm_time_booking_max_hours:g} h"
             continue

@@ -3578,7 +3578,7 @@ def test_deploy_books_nothing_while_the_booking_path_is_unset(web):
     client, session = web
     _seed_bookable_request(session)
     crm = _FakeCrm()
-    fastapi_app.dependency_overrides[get_crm_provider_factory] = lambda: (lambda: crm)
+    _booking_on(crm, path=None)  # explicit: a developer's .env may already set the real path
     login_as(client, "deployer")
 
     client.post("/requests/1/deploy", data={"current_version": "2026.34.34"})

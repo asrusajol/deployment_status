@@ -68,7 +68,8 @@ from app.services.crm_time_booking import book_request_time, retry_request_time 
 from app.services.task_source import OrderProjectInfo  # noqa: E402
 
 TASK_SOURCE = "App\\Models\\TaskVisu\\Task"
-ON = Settings(task_api_time_booking_path="/time-visu/external-bookings")
+# _env_file=None: these tests must not change once a developer sets the real path or activity in .env.
+ON = Settings(_env_file=None, task_api_time_booking_path="/time-visu/external-bookings")
 
 
 class FakeCrm:
@@ -137,7 +138,7 @@ def test_booking_is_off_until_the_endpoint_path_is_set(db):
     request = _seed(db)
     crm = FakeCrm()
 
-    outcome = book_request_time(db, request, booked_for_id=3, provider_factory=lambda: crm, settings=Settings())
+    outcome = book_request_time(db, request, booked_for_id=3, provider_factory=lambda: crm, settings=Settings(_env_file=None))
 
     assert outcome is None
     assert crm.booked == [] and crm.lookups == []
@@ -328,3 +329,26 @@ def test_retry_sends_the_hours_stored_on_the_booking(db):
     retry_request_time(db, request, provider_factory=lambda: crm, settings=ON)
 
     assert [p["hours"] for p in crm.booked] == [3.0]
+
+
+def test_book_anyway_that_fails_is_still_sent_on_the_next_retry(db):
+    request = _seed(db, minutes=15 * 60 + 30)
+    crm = FakeCrm(book_errors=[httpx.ConnectError("down")])
+    book_request_time(db, request, booked_for_id=3, provider_factory=lambda: crm, settings=ON)  # held
+    retry_request_time(db, request, provider_factory=lambda: crm, settings=ON)  # book anyway -> fails
+
+    assert _rows(db)["P106"].status == "failed"
+    retry_request_time(db, request, provider_factory=lambda: crm, settings=ON)
+
+    assert _rows(db)["P106"].status == "booked"
+    assert [p["hours"] for p in crm.booked] == [15.5]
+
+
+def test_an_order_checked_before_its_task_had_a_project_is_rechecked_at_deploy(db):
+    request = _seed(db, orders=((1, None),))  # checked by the sync, no project back then
+    crm = FakeCrm(projects={1: OrderProjectInfo("T-4523", 9, "P106")})
+
+    book_request_time(db, request, booked_for_id=3, provider_factory=lambda: crm, settings=ON)
+
+    assert crm.lookups == [{1: 4523}]
+    assert [p["project_custom_id"] for p in crm.booked] == ["P106"]

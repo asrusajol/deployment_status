@@ -458,6 +458,27 @@ is dropped in a later release.
 7. Rollback: revert the code. The new tables and column can stay; the old code ignores
    them, and the old cron line then runs the old `/get-orders` sync again.
 
+### Deploying CRM time booking (one time, per server)
+
+Books each deployment's time in the CRM's TimeVisu when it is marked Deployed
+(`docs/superpowers/specs/2026-12-13-crm-time-booking-design.md`).
+
+1. Check the live schema is on `d7a3f1c9e2b4` (`alembic current`), then run `alembic
+   upgrade head` **before** restarting (revision `f3b8c2d9a1e7`: four nullable columns on
+   `crm_orders`, new table `crm_time_bookings`). Restarting first gives 500s on
+   `/requests` and crashes `sync-orders` until the migration runs. Then restart.
+2. From the next `sync-orders` run, each new order's task and project are looked up
+   (`/odata/Tasks`, `/odata/ProdOrders`, `/odata/Projects`). If those calls fail, the
+   orders still sync, but the run prints `Task/project lookup failed: …` and exits 1 —
+   watch the first few runs' log.
+3. Booking itself stays **off** until the CRM's booking endpoint is live. Then set in
+   `.env`: `TASK_API_TIME_BOOKING_PATH` (the endpoint's path under `TASK_API_BASE_URL`),
+   and optionally `CRM_TIME_BOOKING_ACTIVITY` (default `RGM`),
+   `CRM_TIME_BOOKING_MAX_HOURS` (default 8) and `CRM_TIME_BOOKING_TIMEZONE` (default
+   `Asia/Dhaka`), and restart.
+4. Rollback: revert the code. The new columns and table can stay; the old code ignores
+   them.
+
 ## Syncing shopfloor-suite's main-branch release status
 
 ```bash
