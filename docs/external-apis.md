@@ -320,11 +320,13 @@ Example (first chunk):
 http://crm.test.local/odata/Tasks?%24filter=id+eq+4523+or+id+eq+4530&%24select=id%2Ccustom_id%2Cproject_id&%24top=100&%24skip=0
 ```
 
-### `POST {base}{TASK_API_TIME_BOOKING_PATH}` → time booking (pending endpoint)
+### `POST {base}{TASK_API_TIME_BOOKING_PATH}` → time booking
 
-**The endpoint is still being built on the CRM side.** Booking stays off until
-`TASK_API_TIME_BOOKING_PATH` is set. Bearer token from `/login` (assumed, to confirm);
-**10 s** timeout; any non-2xx counts as failed.
+Path: `/time-visu/external/registered-times` (verified on crm2.test.local, 2026-12-14).
+Booking stays off until `TASK_API_TIME_BOOKING_PATH` is set. Bearer token from `/login`;
+**10 s** timeout; any non-2xx counts as failed. Required: `user_email`,
+`project_custom_id`, `date`, `hours` (422 otherwise). Success is `201` with the stored
+booking under `data`, including `user_registered_time_id` and `machine_registered_time_id`.
 
 ```json
 {
