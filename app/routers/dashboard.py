@@ -73,6 +73,7 @@ from app.services import overview, request_query
 from app.services.export import rows_to_xlsx
 from app.services.release_tracker import current_version_for, record_client_deploy
 from app.services.crm_time_booking import book_request_time, retry_request_time
+from app.services.crm_token_store import crm_provider
 from app.services.sync import sync_crm_orders
 from app.services.task_source import InHouseTaskSourceProvider
 from app.static_version import STATIC_VERSION
@@ -299,7 +300,7 @@ def sync_deployable_tasks_now(
     its old name so nothing bookmarked or scripted against it breaks.
     """
     try:
-        result = sync_crm_orders(db, InHouseTaskSourceProvider(settings))
+        result = sync_crm_orders(db, crm_provider(settings))
     except Exception as exc:
         return RedirectResponse(
             url=f"/requests/new?sync_error={quote(f'Could not sync from the CRM: {exc}')}",
@@ -1287,7 +1288,7 @@ def get_crm_provider_factory(settings: Settings = Depends(get_settings)) -> Call
     """A factory, not a provider: building one raises when the CRM isn't configured, and
     that must surface as a failed booking, not as a 500 before Deployed even runs. Tests
     override this to swap in a fake CRM."""
-    return lambda: InHouseTaskSourceProvider(settings)
+    return lambda: crm_provider(settings)
 
 
 def _book_time_safely(book, *args, **kwargs) -> str:

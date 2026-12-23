@@ -267,14 +267,22 @@ def _extract_token(payload: dict) -> str:
     return token
 
 
+class TokenStore(Protocol):
+    """Where a login token outlives this process — app/services/crm_token_store.py."""
+
+    def load(self) -> tuple[str, int | None] | None: ...
+
+    def save(self, token: str, crm_user_id: int | None) -> None: ...
+
+
 class InHouseTaskSourceProvider:
     """Talks to the in-house CRM API at settings.task_api_base_url.
 
     Auth flow (confirmed): POST {base_url}/login with
     {username, password, ignorePermissions} returns {"token": "...", "user": {...}}.
     The token is sent as `Authorization: Bearer <token>` on every subsequent call.
-    A token isn't persisted across process restarts — each run authenticates lazily,
-    once, on first use, and again automatically if a call comes back 401.
+    The token lasts 12 hours. With a token_store it is reused across runs, and replaced
+    automatically when a call comes back 401; without one, each run logs in on first use.
 
     The API has two separate path roots under the same host (confirmed by testing
     against the real system): auth/REST endpoints live under {base_url} (e.g.
@@ -300,7 +308,9 @@ class InHouseTaskSourceProvider:
     list_deployable_tasks(), and list_clients() are done.
     """
 
-    def __init__(self, settings: Settings, client: httpx.Client | None = None):
+    def __init__(
+        self, settings: Settings, client: httpx.Client | None = None, token_store: TokenStore | None = None
+    ):
         if not settings.task_api_base_url:
             raise RuntimeError(
                 "task_api_base_url is not configured. Set it in .env once the in-house "
@@ -319,6 +329,9 @@ class InHouseTaskSourceProvider:
         self._client = client or httpx.Client(base_url=base_url, timeout=30.0)
         self._odata_base_url = base_url[: -len("/api")] if base_url.endswith("/api") else base_url
         self._token: str | None = None
+        # The login account's own Users.id, known once there is a token.
+        self._crm_user_id: int | None = None
+        self._token_store = token_store
 
     def _login(self) -> str:
         response = self._client.post(
@@ -330,21 +343,39 @@ class InHouseTaskSourceProvider:
             },
         )
         response.raise_for_status()
-        return _extract_token(response.json())
+        payload = response.json()
+        self._crm_user_id = (payload.get("user") or {}).get("id")
+        return _extract_token(payload)
+
+    def _new_token(self) -> None:
+        self._token = self._login()
+        if self._token_store is not None:
+            self._token_store.save(self._token, self._crm_user_id)
+
+    def _ensure_token(self) -> None:
+        if self._token is not None:
+            return
+        saved = self._token_store.load() if self._token_store is not None else None
+        if saved is not None:
+            self._token, self._crm_user_id = saved
+        else:
+            self._new_token()
 
     def _request(self, method: str, path: str, **kwargs) -> httpx.Response:
-        if self._token is None:
-            self._token = self._login()
+        self._ensure_token()
         response = self._client.request(method, path, headers=self._auth_header(), **kwargs)
         if response.status_code == 401:
-            # Token likely expired — re-authenticate once and retry before giving up.
-            self._token = self._login()
+            # Token likely expired — re-authenticate once and retry before giving up. Only on
+            # 401: repeating a booking that failed for another reason could book it twice.
+            self._new_token()
             response = self._client.request(method, path, headers=self._auth_header(), **kwargs)
         response.raise_for_status()
         return response
 
     def _auth_header(self) -> dict[str, str]:
-        return {"Authorization": f"Bearer {self._token}"}
+        # Without this Accept the CRM reports an expired token as 403, not 401 (checked
+        # 2026-12-23), so _request() would never log in again.
+        return {"Authorization": f"Bearer {self._token}", "Accept": "application/json"}
 
     def _odata_get_all(self, path: str, params: dict, page_size: int = 100) -> list[dict]:
         """Page through an OData $top/$skip listing and return every 'value' row.

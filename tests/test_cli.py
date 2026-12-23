@@ -28,7 +28,7 @@ def cli(monkeypatch):
 
     monkeypatch.setattr(app.cli, "sync_crm_orders", fake_sync_crm_orders)
     monkeypatch.setattr(app.cli, "sync_deployable_tasks", fake_sync_deployable_tasks)
-    monkeypatch.setattr(app.cli, "InHouseTaskSourceProvider", lambda settings: object())
+    monkeypatch.setattr(app.cli, "crm_provider", lambda settings: object())
     monkeypatch.setattr(app.cli, "SessionLocal", _Session)
 
     def run(*argv):
@@ -73,7 +73,7 @@ def test_backfill_cli_exits_nonzero_when_incomplete(monkeypatch, capsys):
         "backfill_crm_orders",
         lambda db, provider: BackfillResult(orders_imported=0, requests_updated=0, skipped_request_ids=[], complete=False),
     )
-    monkeypatch.setattr(app.cli, "InHouseTaskSourceProvider", lambda settings: object())
+    monkeypatch.setattr(app.cli, "crm_provider", lambda settings: object())
     monkeypatch.setattr(app.cli, "SessionLocal", _Session)
     monkeypatch.setattr(sys, "argv", ["app.cli", "backfill-crm-orders"])
 
@@ -92,7 +92,7 @@ def test_backfill_cli_prints_summary(monkeypatch, capsys):
         "backfill_crm_orders",
         lambda db, provider: BackfillResult(orders_imported=24, requests_updated=47, skipped_request_ids=[65], complete=True),
     )
-    monkeypatch.setattr(app.cli, "InHouseTaskSourceProvider", lambda settings: object())
+    monkeypatch.setattr(app.cli, "crm_provider", lambda settings: object())
     monkeypatch.setattr(app.cli, "SessionLocal", _Session)
     monkeypatch.setattr(sys, "argv", ["app.cli", "backfill-crm-orders"])
 

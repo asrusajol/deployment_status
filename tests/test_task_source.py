@@ -14,14 +14,14 @@ from app.services.task_source import (
 )
 
 
-def _make_provider(handler):
+def _make_provider(handler, token_store=None):
     settings = Settings(
         task_api_base_url="http://crm.test.local/api",
         task_api_username="ahamad",
         task_api_password="placeholder",
     )
     client = httpx.Client(base_url=settings.task_api_base_url, transport=httpx.MockTransport(handler))
-    return InHouseTaskSourceProvider(settings, client=client)
+    return InHouseTaskSourceProvider(settings, client=client, token_store=token_store)
 
 
 def test_login_extracts_token_from_real_response_shape():
@@ -91,6 +91,74 @@ def test_request_reauthenticates_once_on_401_then_succeeds():
     assert response.json() == {"ok": True}
     assert calls["login"] == 2
     assert calls["data"] == 2
+
+
+class FakeTokenStore:
+    def __init__(self, saved=None):
+        self.saved = saved
+
+    def load(self):
+        return self.saved
+
+    def save(self, token, crm_user_id):
+        self.saved = (token, crm_user_id)
+
+
+def _crm_like_handler(valid_token, calls, data_response=None):
+    """Answers like the real CRM (checked 2026-12-23): a bad token is a 401 only when the
+    request accepts JSON, and a 403 "Unauthorized" otherwise."""
+
+    def handler(request):
+        if request.url.path == "/api/login":
+            calls.append("login")
+            return httpx.Response(201, json={"token": valid_token, "user": {"id": 59}})
+        calls.append("data")
+        if request.headers["authorization"] != f"Bearer {valid_token}":
+            wants_json = request.headers["accept"] == "application/json"
+            return httpx.Response(401 if wants_json else 403, json="Unauthorized")
+        return data_response or httpx.Response(200, json={"ok": True})
+
+    return handler
+
+
+def test_a_new_login_is_saved_with_the_account_id():
+    calls, store = [], FakeTokenStore()
+
+    _make_provider(_crm_like_handler("tok-1", calls), store)._request("GET", "/some-resource")
+
+    assert calls == ["login", "data"]
+    assert store.saved == ("tok-1", 59)
+
+
+def test_a_saved_token_is_used_without_logging_in():
+    calls = []
+    provider = _make_provider(_crm_like_handler("tok-1", calls), FakeTokenStore(("tok-1", 59)))
+
+    assert provider._request("GET", "/some-resource").json() == {"ok": True}
+    assert calls == ["data"]
+    assert provider._crm_user_id == 59
+
+
+def test_an_expired_saved_token_is_replaced_by_one_new_login():
+    calls, store = [], FakeTokenStore(("old", 59))
+
+    response = _make_provider(_crm_like_handler("tok-2", calls), store)._request("GET", "/some-resource")
+
+    assert response.json() == {"ok": True}
+    assert calls == ["data", "login", "data"]
+    assert store.saved == ("tok-2", 59)
+
+
+@pytest.mark.parametrize("status", [403, 422, 500])
+def test_other_errors_do_not_trigger_a_new_login(status):
+    # Repeating a booking that failed for another reason could book it twice.
+    calls = []
+    handler = _crm_like_handler("tok-1", calls, httpx.Response(status, json={"message": "no"}))
+
+    with pytest.raises(httpx.HTTPStatusError):
+        _make_provider(handler, FakeTokenStore(("tok-1", 59)))._request("POST", "/some-resource")
+
+    assert calls == ["data"]
 
 
 def test_odata_get_all_pages_until_a_short_page_is_returned():
