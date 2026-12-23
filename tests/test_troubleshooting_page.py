@@ -3,13 +3,14 @@
 import re
 from datetime import datetime, timedelta, timezone
 
+import httpx
 import pytest
 from sqlalchemy import text
 
 from app.config import Settings, get_settings
 from app.main import app
 from app.models.troubleshooting import TroubleshootingJob, TroubleshootingMember, TroubleshootingSession
-from app.models.user import UserRole
+from app.models.user import User, UserRole
 from app.routers import troubleshooting as troubleshooting_router
 from app.routers.dashboard import get_crm_provider_factory
 from app.services.task_source import TaskRef
@@ -434,3 +435,49 @@ def test_hours_the_column_cannot_store_are_refused(page, hours):
     fields = form_fields(client.get("/support/1").text)
     response = client.post("/support/1/hours", data={**fields, "hours": hours, "outcome": "x", "project": "P009"})
     assert response.status_code == 400 and "enter hours from 0 to 24" in response.text
+
+
+def test_an_unclear_day_is_checked_on_the_hours_page_not_retried_from_the_list(page):
+    client, session, crm = page
+    create(client)
+    fields = {**form_fields(client.get("/support/1").text), "outcome": "x", "project": "P009", "then": "send"}
+    book, crm.book_time = crm.book_time, lambda payload: (_ for _ in ()).throw(httpx.ReadTimeout("slow"))
+    client.post("/support/1/hours", data=fields)
+    crm.book_time = book
+    html = client.get("/support").text
+    assert "Check hours" in html and "/support/1/send" not in html
+    html = client.get("/support/1").text
+    assert 'name="checked_crm"' in html and "/support/1/resume" not in html
+    client.post("/support/1/send")
+    client.post("/support/1/hours", data=fields)
+    assert crm.booked == []
+    client.post("/support/1/hours", data={**fields, "checked_crm": "1"})
+    assert len(crm.booked) == len(fields["day"])
+
+
+def test_someone_who_left_the_team_can_still_finish_their_own_part(page):
+    client, session, crm = page
+    create(client, assignee=["2"])
+    session.query(User).filter_by(id=1).update({"machine_group_id": 1})
+    session.query(User).filter_by(id=2).update({"machine_group_id": 1})
+    session.commit()
+    assert client.post("/support/1/pause", follow_redirects=False).status_code == 303
+    for action in ("resume", "assign", "join"):
+        assert client.post(f"/support/1/{action}", follow_redirects=False).status_code == 403, action
+    html = client.get("/support/1").text
+    assert 'name="hours"' in html and "/assign" not in html
+    client.post("/support/1/hours", data={**form_fields(html), "outcome": "x", "project": "P009", "then": "send"})
+    assert [p["user_id"] for p in crm.booked] == [101]
+    assert "/resume" not in client.get("/support/1").text
+    # Only asked, never joined: there is nothing of theirs to finish.
+    login_as(client, "saikat")
+    assert 'name="hours"' not in client.get("/support/1").text
+    assert client.post("/support/1/pause", follow_redirects=False).status_code == 403
+
+
+def test_the_days_total_holds_no_database_connection_while_the_crm_answers(page, monkeypatch):
+    client, session, crm = page
+    held = []
+    monkeypatch.setattr(crm, "day_hours", lambda user_id, day: held.append(session.in_transaction()) or 1)
+    assert client.get("/support/day-total?day=2026-12-22").json() == {"hours": 1}
+    assert held == [False]

@@ -38,7 +38,7 @@
     {% endfor %}
   </ul>
 
-  {% if not can_work %}
+  {% if not can_work and not mine %}
   {% elif not mine %}
     {% set taking = job.waiting_for_team %}
     <form method="post" action="/support/{{ job.id }}/{{ 'take' if taking else 'join' }}" class="inline-form"><button type="submit" class="btn btn-emph">{{ "Take it" if taking else "Join" }} and start my timer</button></form>
@@ -75,6 +75,12 @@
     <div id="ts-long" class="message-strip message-error"{% if not error %} hidden{% endif %}>
       <label class="ts-check"><input type="checkbox" name="confirm_long" value="1">More than {{ "%g" | format(max_hours) }} h on one day is correct</label>
     </div>
+    {% if booking_on and me.unsure_days | selectattr("hours") | list %}
+    <div class="message-strip message-error">
+      <label class="ts-check"><input type="checkbox" name="checked_crm" value="1">I checked the CRM: {% for d in me.unsure_days if d.hours %}{{ d.day }}{{ ", " if not loop.last }}{% endfor %} isn't there, so send it again</label>
+      <span>If it is there, set that day to 0 h.</span>
+    </div>
+    {% endif %}
     {{ project_field(project, projects, required=True) }}
     <div class="field">
       <label for="ts-outcome">What was it?</label>
@@ -87,7 +93,7 @@
       <a href="/support" class="link-button">Cancel</a>
     </div>
   </form>
-  {% if me.status == "finished" and not me.booked_days %}
+  {% if can_work and me.status == "finished" and not me.booked_days and not me.unsure_days %}
     <form method="post" action="/support/{{ job.id }}/resume" class="inline-form"><button type="submit" class="btn btn-std">Not finished after all: resume</button></form>
   {% endif %}
   <script>

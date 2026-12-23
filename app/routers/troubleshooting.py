@@ -60,6 +60,22 @@ def _job_or_404(db: Session, job_id: int, user: User) -> TroubleshootingJob:
     return job
 
 
+def require_worker(
+    job_id: int, db: Session = Depends(get_db), current_user: User = Depends(require_login),
+    settings: Settings = Depends(get_settings),
+) -> User:
+    """The deploy team, and anyone who left it with a part of this job open: they can still
+    stop, check and send their own time, which nobody else can."""
+    if not can_deploy(current_user, settings) and not (
+        db.query(TroubleshootingMember.id)
+        .filter_by(job_id=job_id, user_id=current_user.id)
+        .filter(TroubleshootingMember.status.in_((JOINED, FINISHED)))
+        .first()
+    ):
+        raise HTTPException(status_code=403, detail="Only a member of the deploy team (or an admin) can do this")
+    return current_user
+
+
 def _back(request: Request, message: str | None = None) -> RedirectResponse:
     if message:
         toast.toast(request, message)
@@ -144,18 +160,20 @@ def look_up_reference(
 
 @router.get("/support/day-total")
 def day_total(
-    day: str = "", current_user: User = Depends(require_deploy_team_member),
+    day: str = "", db: Session = Depends(get_db), current_user: User = Depends(require_deploy_team_member),
     crm_provider_factory: Callable = Depends(get_crm_provider_factory),
 ) -> dict:
     """What the CRM already has for you on one day: deployments, support, and time entered
     there by hand. The hours page asks after it opened, so a slow CRM never holds it up."""
+    user_id, crm_user_id = current_user.id, current_user.crm_user_id
+    db.rollback()  # a slow CRM must not keep a database connection from other pages
     try:
         wanted = date.fromisoformat(day).isoformat()
-        if current_user.crm_user_id is None:
+        if crm_user_id is None:
             raise ValueError("no CRM user id")
-        return {"hours": crm_provider_factory().day_hours(current_user.crm_user_id, wanted)}
+        return {"hours": crm_provider_factory().day_hours(crm_user_id, wanted)}
     except Exception:
-        logger.warning("CRM day total failed for user %s on %r", current_user.id, day[:20], exc_info=True)
+        logger.warning("CRM day total failed for user %s on %r", user_id, day[:20], exc_info=True)
         return {"error": "Day's total unknown: couldn't read it from the CRM"}
 
 
@@ -218,7 +236,9 @@ def _job_page(request, db, job, current_user, settings, *, error=None, submitted
     """The job, its people, and — for someone on it — their hours to check. `as_of` is when
     these hours were counted; Finish stops the timer then, so what was checked is booked."""
     can_work = can_deploy(current_user, settings)
-    me = job.member_for(current_user.id) if can_work else None
+    me = job.member_for(current_user.id)
+    if me and not can_work and me.status not in (JOINED, FINISHED):
+        me = None
     as_of = submitted["as_of"] if submitted else _now()
     days = []
     if me and me.status in (JOINED, FINISHED):
@@ -310,7 +330,7 @@ def decline_job(
 
 @router.post("/support/{job_id}/pause")
 def pause_job(
-    request: Request, job_id: int, db: Session = Depends(get_db), current_user: User = Depends(require_deploy_team_member),
+    request: Request, job_id: int, db: Session = Depends(get_db), current_user: User = Depends(require_worker),
 ):
     job = _job_or_404(db, job_id, current_user)
     try:
@@ -380,10 +400,10 @@ def _sent_message(job_id: int, result: SendResult, booking_on: bool) -> str:
 @router.post("/support/{job_id}/hours")
 def save_hours(
     request: Request, job_id: int, db: Session = Depends(get_db),
-    current_user: User = Depends(require_deploy_team_member), settings: Settings = Depends(get_settings),
+    current_user: User = Depends(require_worker), settings: Settings = Depends(get_settings),
     crm_provider_factory: Callable = Depends(get_crm_provider_factory),
     as_of: str = Form(""), day: list[str] = Form([]), hours: list[str] = Form([]), outcome: str = Form(""),
-    project: str = Form(""), confirm_long: str = Form(""), then: str = Form("save"),
+    project: str = Form(""), confirm_long: str = Form(""), checked_crm: str = Form(""), then: str = Form("save"),
 ):
     job = _job_or_404(db, job_id, current_user)
     now = _now()
@@ -415,14 +435,16 @@ def save_hours(
         manager.notify()  # the requester's list shows that it's done
     if then != "send":
         return _back(request, f"Support #{job_id} finished — hours saved, not sent yet")
-    result = service.send_hours(db, me, provider_factory=crm_provider_factory, settings=settings)
+    result = service.send_hours(
+        db, me, provider_factory=crm_provider_factory, settings=settings, checked_crm=bool(checked_crm)
+    )
     return _back(request, _sent_message(job_id, result, bool(settings.task_api_time_booking_path)))
 
 
 @router.post("/support/{job_id}/send")
 def send_saved_hours(
     request: Request, job_id: int, db: Session = Depends(get_db),
-    current_user: User = Depends(require_deploy_team_member), settings: Settings = Depends(get_settings),
+    current_user: User = Depends(require_worker), settings: Settings = Depends(get_settings),
     crm_provider_factory: Callable = Depends(get_crm_provider_factory),
 ):
     job = _job_or_404(db, job_id, current_user)

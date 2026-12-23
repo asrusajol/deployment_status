@@ -18,6 +18,10 @@ BOOKED = "booked"
 FAILED = "failed"
 
 
+# The error of a day the CRM may or may not have saved. Sent again only after the person checked.
+UNSURE = "The CRM didn't confirm it, but may have saved it. Check the CRM first, or it could be booked twice."
+
+
 class TroubleshootingJob(Base):
     """One Support job: a problem being worked on, by one or more people. (The module was
     renamed from Troubleshooting before it went live; code and tables kept that name.) Not a DeploymentRequest: nothing
@@ -106,6 +110,10 @@ class TroubleshootingMember(Base):
     @property
     def booked_days(self) -> list["TroubleshootingDay"]:
         return [day for day in self.days if day.status == BOOKED]
+
+    @property
+    def unsure_days(self) -> list["TroubleshootingDay"]:
+        return [day for day in self.days if day.status != BOOKED and day.error == UNSURE]
 
     @property
     def unsent_days(self) -> list["TroubleshootingDay"]:

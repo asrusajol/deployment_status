@@ -60,7 +60,9 @@ to days, stops and starts, and is often handed to a teammate halfway.
   two projects and rounding up still add up in the deployment booking itself.
 - No time in the future: no later day, and today never holds more hours than have passed.
 - **Sending** locks and commits day by day: a double click books once, and Retry only sends
-  what isn't booked. After a timeout the CRM may have saved the entry; the page says to check.
+  what isn't booked. After a timeout or a 5xx the CRM may have saved the entry: it is sent
+  again only once the person ticks that they checked the CRM. Resume, Save and Delete wait for
+  a running send, so an entry the CRM got is never forgotten here.
 - Sent days are locked and the job can't be resumed: corrections are made in the CRM.
 - A job can be deleted by whoever opened it, or an admin, until something was sent, and never
   while a teammate has time on it.

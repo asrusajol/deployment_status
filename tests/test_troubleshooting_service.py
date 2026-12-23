@@ -5,7 +5,7 @@ from decimal import Decimal
 
 import httpx
 import pytest
-from sqlalchemy import create_engine
+from sqlalchemy import create_engine, text
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
@@ -16,7 +16,7 @@ from app.models.crm_order import CrmOrder
 from app.models.crm_time_booking import CrmTimeBooking
 from app.models.deployment_execution import DeploymentExecution, ExecutionStatus
 from app.models.deployment_request import DeploymentRequest, RequestStatus, RequestType
-from app.models.troubleshooting import TroubleshootingDay, TroubleshootingJob, TroubleshootingMember
+from app.models.troubleshooting import UNSURE, TroubleshootingDay, TroubleshootingJob, TroubleshootingMember
 from app.models.user import User, UserRole
 from app.services import troubleshooting as ts
 from app.services.task_source import TaskRef
@@ -291,12 +291,60 @@ def test_a_failed_day_keeps_its_hours_and_only_it_is_retried(db):
     assert member.days[1].error is None
 
 
-def test_a_timeout_warns_that_the_crm_may_have_saved_it(db):
-    crm = FakeCrm(book_errors=[httpx.ReadTimeout("slow")])
+def refused(status):
+    return httpx.HTTPStatusError("no", request=httpx.Request("POST", "http://crm"), response=httpx.Response(status, text="no"))
+
+
+@pytest.mark.parametrize("error", [httpx.ReadTimeout("slow"), refused(502), refused(504)])
+def test_an_unclear_answer_is_only_sent_again_after_checking_the_crm(db, error):
+    crm = FakeCrm(book_errors=[error])
     member = new_job(db).members[0]
     save(db, member, {date(2026, 12, 22): "1"})
     send(db, member, crm)
-    assert "Check the CRM" in member.days[0].error
+    assert member.days[0].error == UNSURE
+
+    assert send(db, member, crm).failed == 1 and crm.booked == []
+    # Resuming would count the day afresh and lose the warning.
+    with pytest.raises(ts.TroubleshootingError, match="may already be in the CRM"):
+        ts.start_timer(db, member, T0 + timedelta(hours=4), ON)
+    ts.send_hours(db, member, provider_factory=lambda: crm, settings=ON, checked_crm=True)
+    assert len(crm.booked) == 1 and member.days[0].error is None
+
+
+def test_a_real_refusal_can_simply_be_retried(db):
+    crm = FakeCrm(book_errors=[refused(422)])
+    member = new_job(db).members[0]
+    save(db, member, {date(2026, 12, 22): "1"})
+    send(db, member, crm)
+    assert "refused it (422)" in member.days[0].error
+    assert send(db, member, crm).booked == 1
+
+
+def test_a_job_resumed_between_two_days_stops_the_send(db):
+    member = new_job(db).members[0]
+    save(db, member, {date(2026, 12, 21): "1", date(2026, 12, 22): "2"})
+
+    class Resumes(FakeCrm):
+        def book_time(self, payload):
+            db.execute(text("UPDATE troubleshooting_members SET status = 'joined'"))
+            super().book_time(payload)
+
+    crm = Resumes()
+    send(db, member, crm)
+    assert [p["date"] for p in crm.booked] == ["2026-12-21"]
+
+
+def test_a_day_deleted_during_the_send_is_not_an_error(db):
+    member = new_job(db).members[0]
+    save(db, member, {date(2026, 12, 21): "1", date(2026, 12, 22): "2"})
+
+    class Deletes(FakeCrm):
+        def book_time(self, payload):
+            db.execute(text("DELETE FROM troubleshooting_days WHERE day = '2026-12-22'"))
+            super().book_time(payload)
+
+    crm = Deletes()
+    assert send(db, member, crm).booked == 1 and len(crm.booked) == 1
 
 
 def test_nothing_is_sent_without_the_persons_crm_ids(db):
@@ -388,6 +436,31 @@ def test_an_order_brings_its_tasks_text_or_its_own_name(db):
     # The text is a convenience: the order's own project is known without the CRM.
     down = ts.look_up(db, "PR-1", lambda: FakeCrm(down=True), T0)
     assert (down.title, down.project_custom_id, down.looked_up) == ("Order name", "P016", True)
+
+
+def test_an_order_takes_the_project_its_task_got_later(db):
+    db.add(CrmOrder(id=5, custom_id="PR-1", task_custom_id="T44", project_checked_at=T0))
+    db.commit()
+    crm = FakeCrm({"T44": TaskRef(44, "T44", "P106")})
+    assert new_job(db, crm, reference="PR-1").project_custom_id == "P106"
+    # Unknown, not "none": it's chosen at Finish instead of landing on the internal project.
+    assert new_job(db, FakeCrm(down=True), reference="PR-1").project_custom_id is None
+
+
+@pytest.mark.parametrize("reference", ["T44", "PR-1"])
+def test_no_database_connection_is_held_while_the_crm_answers(db, reference):
+    db.add(CrmOrder(id=5, custom_id="PR-1", task_custom_id="T44", project_custom_id="P016", project_checked_at=T0))
+    db.commit()
+    held = []
+
+    class Watches(FakeCrm):
+        def find_task(self, custom_id, with_text=False):
+            held.append(db.in_transaction())
+            return TaskRef(44, "T44", "P016")
+
+    db.query(User).all()
+    ts.look_up(db, reference, Watches, T0)
+    assert held == [False]
 
 
 # --- a day's hours are not counted twice ------------------------------------------------------

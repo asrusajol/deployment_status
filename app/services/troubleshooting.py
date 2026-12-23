@@ -26,6 +26,7 @@ from app.models.troubleshooting import (
     FINISHED,
     JOINED,
     PENDING,
+    UNSURE,
     TroubleshootingDay,
     TroubleshootingJob,
     TroubleshootingMember,
@@ -129,7 +130,16 @@ def _lock_member(db: Session, member: TroubleshootingMember) -> None:
     job_id = member.job_id
     if db.query(TroubleshootingMember).filter_by(id=member.id).with_for_update().populate_existing().one_or_none() is None:
         raise JobGone(job_id)
+    _wait_for_send(db, [member.id])
     db.expire(member, ["sessions", "days"])
+
+
+def _wait_for_send(db: Session, member_ids: list[int]) -> None:
+    """send_hours() holds a day's row while the CRM answers. Hours changed or deleted before
+    the answer would be in the CRM but not here, and could be booked twice."""
+    db.query(TroubleshootingDay.id).filter(TroubleshootingDay.member_id.in_(member_ids)).order_by(
+        TroubleshootingDay.id
+    ).with_for_update().all()
 
 
 def _start(db: Session, member: TroubleshootingMember, now: datetime) -> list[int]:
@@ -164,6 +174,9 @@ def start_timer(db: Session, member: TroubleshootingMember, now: datetime, setti
     if member.booked_days:
         db.rollback()
         raise TroubleshootingError("Time for this job was already sent to the CRM. Open a new one to continue.")
+    if member.unsure_days:
+        db.rollback()
+        raise TroubleshootingError("Time for this job may already be in the CRM. Open a new one to continue.")
     if member.status not in (JOINED, FINISHED):
         db.rollback()
         raise TroubleshootingError("Join this job first.")
@@ -214,6 +227,7 @@ def look_up(db: Session, raw: str, provider_factory: ProviderFactory, now: datet
     if not value:
         return Reference()
     if re.fullmatch(r"T\d{1,10}", value):
+        db.rollback()  # a slow CRM must not keep a database connection from other pages
         try:
             task = provider_factory().find_task(value, with_text=True)
         except Exception:
@@ -239,15 +253,20 @@ def look_up(db: Session, raw: str, provider_factory: ProviderFactory, now: datet
                 logger.warning("CRM project lookup failed for %s", value, exc_info=True)
                 looked_up = False
         task = None
-        if order.task_custom_id and looked_up:
+        name, task_number, project = order.name, order.task_custom_id, order.project_custom_id
+        if not db.dirty:
+            db.rollback()  # as above; a project found just now stays, for create_job() to save
+        if task_number and looked_up:
             try:
-                task = provider_factory().find_task(order.task_custom_id, with_text=True)
+                task = provider_factory().find_task(task_number, with_text=True)
             except Exception:
                 logger.warning("CRM task text lookup failed for %s", value, exc_info=True)
+                looked_up = project is not None
         return Reference(
-            task_custom_id=order.task_custom_id, order_custom_id=order.custom_id,
-            project_custom_id=order.project_custom_id, looked_up=looked_up,
-            title=(task.title if task else None) or order.name, description=task.description if task else None,
+            # The task may have got its project after the order was last checked.
+            task_custom_id=task_number, order_custom_id=value,
+            project_custom_id=project or (task.project_custom_id if task else None), looked_up=looked_up,
+            title=(task.title if task else None) or name, description=task.description if task else None,
         )
     raise TroubleshootingError(f'"{raw.strip()}" is not a task or order number. They look like T3139 or PR-03593.')
 
@@ -402,6 +421,8 @@ def decline(db: Session, member: TroubleshootingMember, reason: str) -> None:
 
 def delete_job(db: Session, job: TroubleshootingJob, *, by_user_id: int) -> None:
     _lock_job(db, job)
+    _wait_for_send(db, [member.id for member in job.members])
+    db.expire(job, ["members"])
     problem = None
     if any(member.booked_days for member in job.members):
         problem = "Time for this job was already sent to the CRM, so it can't be deleted."
@@ -498,8 +519,12 @@ def booking_comment(job: TroubleshootingJob) -> str:
 
 def _failure(exc: Exception, sending: bool) -> str:
     # Only once the entry itself was on its way can the CRM have saved it without us knowing.
-    if sending and isinstance(exc, (httpx.ReadTimeout, httpx.WriteTimeout, httpx.ReadError, httpx.RemoteProtocolError)):
-        return "The CRM didn't answer, but may have saved it. Check the CRM before you retry, or it could be booked twice."
+    # A 5xx can come from a gateway that stopped waiting for a CRM that went on to save it.
+    if sending and (
+        isinstance(exc, (httpx.ReadTimeout, httpx.WriteTimeout, httpx.ReadError, httpx.RemoteProtocolError))
+        or (isinstance(exc, httpx.HTTPStatusError) and exc.response.status_code >= 500)
+    ):
+        return UNSURE
     if isinstance(exc, httpx.HTTPStatusError):
         return f"The CRM refused it ({exc.response.status_code}): {exc.response.text[:200]}"
     if isinstance(exc, httpx.TransportError):
@@ -508,10 +533,12 @@ def _failure(exc: Exception, sending: bool) -> str:
 
 
 def send_hours(
-    db: Session, member: TroubleshootingMember, *, provider_factory: ProviderFactory, settings: Settings
+    db: Session, member: TroubleshootingMember, *, provider_factory: ProviderFactory, settings: Settings,
+    checked_crm: bool = False,
 ) -> SendResult:
     """Book every checked day that isn't in the CRM yet, one entry per day. Never raises for a
-    CRM problem: the day keeps its hours and the reason."""
+    CRM problem: the day keeps its hours and the reason. `checked_crm`: the person looked, and
+    the UNSURE days aren't there."""
     result = SendResult()
     if not settings.task_api_time_booking_path or member.status != FINISHED:
         return result
@@ -522,8 +549,19 @@ def send_hours(
     for day_id in [row.id for row in member.days]:
         # Locked and committed one by one: a double click waits here and then finds the day
         # booked, and a crash halfway can't forget the days that already went through.
-        row = db.query(TroubleshootingDay).filter_by(id=day_id).with_for_update().populate_existing().one()
+        row = db.query(TroubleshootingDay).filter_by(id=day_id).with_for_update().populate_existing().one_or_none()
+        if row is None:  # resumed or deleted since the last day
+            db.rollback()
+            break
+        db.refresh(member, ["status"])
+        if member.status != FINISHED:
+            db.rollback()
+            break
         if row.status == BOOKED or row.hours <= 0:
+            db.commit()
+            continue
+        if row.error == UNSURE and not checked_crm:
+            result.failed += 1
             db.commit()
             continue
         sending = False

@@ -103,8 +103,9 @@
                 {{ post(row, "pause", "Pause") if me.running else post(row, "resume", "Resume") }}
                 <a href="/support/{{ job.id }}" class="btn btn-emph" data-dialog="wide">Finish</a>
               {% elif can_work and me and me.status == "finished" and me.unsent_days %}
-                {% if booking_on %}{{ post(row, "send", "Retry" if me.unsent_days | selectattr("status", "equalto", "failed") | list else "Send", "btn-emph") }}{% endif %}
-                <a href="/support/{{ job.id }}" class="btn btn-std" data-dialog="wide">Check hours</a>
+                {% set check = me.unsure_days | selectattr("hours") | list %}
+                {% if booking_on and not check %}{{ post(row, "send", "Retry" if me.unsent_days | selectattr("status", "equalto", "failed") | list else "Send", "btn-emph") }}{% endif %}
+                <a href="/support/{{ job.id }}" class="btn {{ "btn-emph" if check else "btn-std" }}" data-dialog="wide">Check hours</a>
               {% else %}
                 <a href="/support/{{ job.id }}" class="btn btn-std" data-dialog="wide">View</a>
               {% endif %}
