@@ -2,7 +2,7 @@ import enum
 from datetime import datetime
 
 from sqlalchemy import Boolean, DateTime, Enum, Integer, String
-from sqlalchemy.orm import Mapped, mapped_column, object_session, relationship
+from sqlalchemy.orm import Mapped, joinedload, mapped_column, object_session, relationship
 
 from app.database import Base
 
@@ -84,14 +84,24 @@ class User(Base):
     )
 
     @property
-    def support_waiting(self) -> int:
+    def support_waiting(self) -> list[dict]:
         """Support jobs waiting for this deploy-team member: assigned to them, or requested
-        and not taken by anyone. For the menu badge (base.html, which every router renders —
-        hence here rather than in each page's context)."""
+        and not taken by anyone. For the menu badge and the desktop alert (base.html, which
+        every router renders — hence here rather than in each page's context)."""
         from app.models.troubleshooting import ASSIGNED, TroubleshootingJob, TroubleshootingMember
 
         db = object_session(self)
-        return (
-            db.query(TroubleshootingMember).filter_by(user_id=self.id, status=ASSIGNED).count()
-            + db.query(TroubleshootingJob).filter(TroubleshootingJob.waiting_for_team).count()
+        assigned = (
+            db.query(TroubleshootingMember)
+            .filter_by(user_id=self.id, status=ASSIGNED)
+            .options(joinedload(TroubleshootingMember.job), joinedload(TroubleshootingMember.assigner))
         )
+        requested = (
+            db.query(TroubleshootingJob)
+            .filter(TroubleshootingJob.waiting_for_team)
+            .options(joinedload(TroubleshootingJob.creator))
+        )
+        return [
+            {"id": m.job_id, "assigned": True, "problem": m.job.problem, "from": m.assigner.name if m.assigner else ""}
+            for m in assigned
+        ] + [{"id": job.id, "assigned": False, "problem": job.problem, "from": job.creator.name} for job in requested]

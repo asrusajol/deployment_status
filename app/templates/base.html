@@ -18,6 +18,7 @@
   <link rel="stylesheet" href="/static/style.css?v={{ static_version }}">
   {# The shared table behaviour (drag, resize, header menus, gear) — app/static/grid.js. #}
   <script src="/static/grid.js?v={{ static_version }}"></script>
+  <script src="/static/alerts.js?v={{ static_version }}"></script>
   <script>
     // Applied before first paint so a collapsed nav never flashes open. Per browser,
     // like the reference (which keeps it in React state); storage can be blocked, in
@@ -96,7 +97,9 @@
         {{ nav_item("/dashboard/history", "History", "history", path.startswith("/dashboard/history")) }}
         {{ nav_item("/requests", "Request", "request", path.startswith("/requests")) }}
         {% set on_deploy_team = current_user.role.value == "admin" or current_user.machine_group_id == request.state.deploy_team_id %}
-        {{ nav_item("/support", "Support", "task", path.startswith("/support"), current_user.support_waiting if on_deploy_team else 0) }}
+        {% set support_waiting = current_user.support_waiting if on_deploy_team else [] %}
+        {{ nav_item("/support", "Support", "task", path.startswith("/support"), support_waiting | length) }}
+        {% if on_deploy_team %}{% include "_support_alerts.html" %}{% endif %}
         {{ nav_item("/release-tracker", "Release Tracker", "calendar", path.startswith("/release-tracker")) }}
         {% if current_user.role.value in ("admin", "devops") %}
           {{ nav_item("/seeder-collection", "Seeder Collection", "shield", path.startswith("/seeder-collection")) }}

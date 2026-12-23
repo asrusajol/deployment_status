@@ -70,6 +70,7 @@
       <h1 class="toolbar-title">Support ({{ listed | length }})</h1>
       <div class="toolbar-buttons">
         {% if can_work and not booking_on %}<span class="toolbar-note">CRM time booking is switched off</span>{% endif %}
+        {% if can_work %}{% include "_enable_alerts.html" %}{% endif %}
         {% if listed %}
         <div class="search-field">
           <input type="text" id="ts-search" placeholder="Search" aria-label="Search support jobs">
@@ -172,6 +173,7 @@
         if (sending || typing || document.querySelector("dialog[open], .ts-more[open], .col-menu:not([hidden])")) { setTimeout(refresh, 5000); return; }
         window.location.reload();
       }
+      setTimeout(refresh, 120000);  // for a proxy that doesn't forward WebSockets, as on Request
       (function connect() {
         if (!("WebSocket" in window)) return;
         var socket = new WebSocket((location.protocol === "https:" ? "wss://" : "ws://") + location.host + "/ws/requests");

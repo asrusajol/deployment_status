@@ -1,5 +1,6 @@
 """The Troubleshooting page (docs/superpowers/specs/2026-12-23-troubleshooting-time-design.md)."""
 
+import json
 import re
 from datetime import datetime, timedelta, timezone
 
@@ -481,3 +482,34 @@ def test_the_days_total_holds_no_database_connection_while_the_crm_answers(page,
     monkeypatch.setattr(crm, "day_hours", lambda user_id, day: held.append(session.in_transaction()) or 1)
     assert client.get("/support/day-total?day=2026-12-22").json() == {"hours": 1}
     assert held == [False]
+
+
+def alerts(client, path="/requests"):
+    """What the desktop alert on this page would compare with the last visit."""
+    found = re.search(r"var waiting = (.*);", client.get(path).text)
+    return json.loads(found.group(1)) if found else None
+
+
+def test_the_deploy_team_is_alerted_on_every_page_about_what_waits_for_them(page):
+    client, _, _ = page
+    ask(client, problem="</script><script>alert(1)</script>")
+    assert alerts(client) is None
+    create(client)
+    login_as(client, "rabbi")
+    create(client, assignee=["2"])
+    request = {"id": 1, "assigned": False, "problem": "</script><script>alert(1)</script>", "from": "Outsider"}
+    assert {job["id"] for job in alerts(client)} == {1, 2}
+    assert request in alerts(client, "/dashboard") and "<script>alert(1)" not in client.get("/requests").text
+    login_as(client, "saikat")
+    assert {"id": 3, "assigned": True, "problem": "Orders page returns 500", "from": "Rabbi"} in alerts(client, "/support")
+    client.post("/support/1/take")
+    client.post("/support/3/join")
+    assert [job["id"] for job in alerts(client)] == [2]
+
+
+def test_the_support_page_offers_desktop_notifications_to_the_team_only(page):
+    client, _, _ = page
+    assert 'id="enable-notifications-button"' in client.get("/support").text
+    login_as(client, "outsider")
+    assert 'id="enable-notifications-button"' not in client.get("/support").text
+    assert 'id="enable-notifications-button"' in client.get("/requests").text

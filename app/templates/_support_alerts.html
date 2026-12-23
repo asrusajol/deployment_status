@@ -1,0 +1,22 @@
+{# Popup and beep for a support job that is new since this person's last page in this browser:
+   the same idea as the Request page's alerts. Request and Support reload themselves when
+   something changes, so having either open is enough. #}
+<script>
+  (function () {
+    var KEY = "dt-support-waiting-{{ current_user.id }}";
+    var waiting = {{ support_waiting | tojson }};
+    var before = null;
+    try { before = JSON.parse(localStorage.getItem(KEY)); } catch (e) {}
+    var idOf = function (job) { return job.id + (job.assigned ? "-assigned" : "-requested"); };
+    try { localStorage.setItem(KEY, JSON.stringify(waiting.map(idOf))); } catch (e) { return; }
+    // Skip the first visit in this browser: everything would look new.
+    if (!Array.isArray(before)) return;
+    dtAlert(waiting.filter(function (job) { return before.indexOf(idOf(job)) === -1; }).map(function (job) {
+      return {
+        title: job.assigned ? "Support job assigned to you" : "New support request",
+        body: "#" + job.id + " " + job.problem + (job.from ? " · from " + job.from : ""),
+        url: "/support",
+      };
+    }));
+  })();
+</script>

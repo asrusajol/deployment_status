@@ -14,7 +14,8 @@ to days, stops and starts, and is often handed to a teammate halfway.
 
 - A **Support** page (`/support`), and a tab in New Request. The deploy team and admins open
   and work on jobs; everyone else can send a request and follow their own.
-- A **request** goes to the whole deploy team, with a menu badge. **Take it** starts that
+- A **request** goes to the whole deploy team, with a menu badge and the
+  same desktop popup and beep as a deployment request. **Take it** starts that
   person's timer and removes it from the others' list; if two people click, only the first
   gets it. When everyone asked declines, it goes back to the team.
 - A requester can withdraw a request until someone has worked on it. They see who has it and
