@@ -1,6 +1,8 @@
 {# app/templates/troubleshooting.html — the list, and what teammates asked of you #}
 {% extends "base.html" %}
 {% from "_icons.html" import icon %}
+{% from "_localtime.html" import localtime %}
+{% from "_table_settings.html" import table_settings %}
 {% block title %}Support — Deployment Tracker{% endblock %}
 {% macro post(row, action, label, kind="btn-std") -%}
   <form method="post" action="/support/{{ row.job.id }}/{{ action }}" class="inline-form"><button type="submit" class="btn {{ kind }}">{{ label }}</button></form>
@@ -63,28 +65,37 @@
   {% endif %}
 
   {% set listed = rows | rejectattr("me.status", "equalto", "assigned") | reject("in", requested) | list %}
-  <section class="card">
+  <section class="card card-fill">
     <div class="toolbar">
       <h1 class="toolbar-title">Support ({{ listed | length }})</h1>
       <div class="toolbar-buttons">
         {% if can_work and not booking_on %}<span class="toolbar-note">CRM time booking is switched off</span>{% endif %}
+        {% if listed %}
+        <div class="search-field">
+          <input type="text" id="ts-search" placeholder="Search" aria-label="Search support jobs">
+          {{ icon("search", class="search-field-icon") }}
+        </div>
+        {% endif %}
         <a href="/support/new" class="btn btn-emph" data-dialog="medium">New Support Request</a>
+        {% if listed %}{{ table_settings("dt-support-columns") }}{% endif %}
       </div>
     </div>
     {% if listed %}
     <div class="table-scroll">
-      <table class="status-table ts-table" id="ts-table">
-        <thead><tr><th>#</th><th>Task / Order</th><th>Problem</th>{% if can_work %}<th>Project</th>{% endif %}<th>People</th>{% if can_work %}<th>My time</th>{% endif %}<th>Status</th><th>Action</th></tr></thead>
+      <table class="status-table requests-table ts-table" id="ts-table" data-column-order="dt-support-columns">
+        <thead><tr><th data-key="no" data-label="No.">#</th><th>Task / Order</th><th>Problem</th>{% if can_work %}<th>Requested By</th>{% endif %}<th>Requested At</th>{% if can_work %}<th>Project</th>{% endif %}<th>People</th>{% if can_work %}<th>My time</th>{% endif %}<th>Status</th><th>Action</th></tr></thead>
         <tbody>
         {% for row in listed %}
           {% set job, me = row.job, row.me %}
           <tr>
             <td>{{ job.id }}</td>
             <td>{{ job.references | join(", ") or "—" }}</td>
-            <td><a href="/support/{{ job.id }}" data-dialog="wide">{{ job.problem }}</a></td>
+            <td title="{{ job.problem }}"><a href="/support/{{ job.id }}" data-dialog="wide">{{ job.problem }}</a></td>
+            {% if can_work %}<td title="{{ job.creator.name }}">{{ job.creator.name }}</td>{% endif %}
+            <td>{{ localtime(job.created_at) }}</td>
             {% if can_work %}<td>{{ (me.project_custom_id if me else none) or job.project_custom_id or "Choose at Finish" }}</td>{% endif %}
-            <td>{% for m in job.members %}{{ m.user.name }}{% if m.status == "assigned" %} <span class="muted">(asked)</span>{% elif m.status == "declined" %} <span class="muted">(declined)</span>{% endif %}{{ ", " if not loop.last }}{% else %}—{% endfor %}</td>
-            {% if can_work %}<td class="ts-time">{% if me and me.status == "finished" and me.days %}{{ "%g" | format(me.days | sum(attribute="hours") | float) }} h{% elif me and me.sessions %}<span data-seconds="{{ row.seconds }}"{% if me.running %} data-running{% endif %}>{{ row.seconds | duration }}</span>{% else %}—{% endif %}</td>{% endif %}
+            <td title="{{ job.members | map(attribute='user.name') | join(', ') }}">{% for m in job.members %}{{ m.user.name }}{% if m.status == "assigned" %} <span class="muted">(asked)</span>{% elif m.status == "declined" %} <span class="muted">(declined)</span>{% endif %}{{ ", " if not loop.last }}{% else %}—{% endfor %}</td>
+            {% if can_work %}<td class="ts-time" data-value="{% if me and me.status == "finished" and me.days %}{{ (me.days | sum(attribute="hours") | float * 3600) | int }}{% elif me and me.sessions %}{{ row.seconds }}{% endif %}">{% if me and me.status == "finished" and me.days %}{{ "%g" | format(me.days | sum(attribute="hours") | float) }} h{% elif me and me.sessions %}<span data-seconds="{{ row.seconds }}"{% if me.running %} data-running{% endif %}>{{ row.seconds | duration }}</span>{% else %}—{% endif %}</td>{% endif %}
             <td>{{ status_tag(job, me) }}</td>
             <td>
               <div class="ts-actions">
@@ -105,12 +116,34 @@
       </table>
     </div>
     {% else %}
-      <p class="empty-note">{{ "Nothing here yet. Open one when a problem comes in, and the time is counted for you." if can_work else "No support requests yet. Ask the DevOps team with New Support Request." }}</p>
+      <p class="empty-state">{{ "Nothing here yet. Open one when a problem comes in, and the time is counted for you." if can_work else "No support requests yet. Ask the DevOps team with New Support Request." }}</p>
     {% endif %}
   </section>
 
   <script>
     (function () {
+      // The same grid as Request (grid.js), sorted and searched here: every row is on the page.
+      var table = document.getElementById("ts-table");
+      if (table) {
+        var search = document.getElementById("ts-search"), SEARCH_KEY = "dt-support-search";
+        var grid = dtGrid([table], {
+          pinned: ["action"], noMenu: ["action"], notText: ["requested-at", "my-time"], remember: true,
+        });
+        function find() {
+          var needle = search.value.trim().toLowerCase();
+          table.querySelectorAll("tr[data-grid-index]").forEach(function (row) {
+            row.hidden = !Array.prototype.some.call(row.cells, function (cell) {
+              return cell.getAttribute("data-col") !== "action" && cell.textContent.toLowerCase().indexOf(needle) !== -1;
+            });
+          });
+          grid.refresh();
+          try { sessionStorage.setItem(SEARCH_KEY, search.value); } catch (err) {}
+        }
+        search.addEventListener("input", find);
+        try { search.value = sessionStorage.getItem(SEARCH_KEY) || ""; } catch (err) {}
+        if (search.value) find();
+      }
+
       // The running timer, between page loads. The server's count is what gets booked.
       var opened = Date.now();
       setInterval(function () {
@@ -135,7 +168,7 @@
       // but never under a form someone is filling in.
       function refresh() {
         var typing = document.activeElement && document.activeElement.matches("input, textarea, select");
-        if (sending || typing || document.querySelector("dialog[open], .ts-more[open]")) { setTimeout(refresh, 5000); return; }
+        if (sending || typing || document.querySelector("dialog[open], .ts-more[open], .col-menu:not([hidden])")) { setTimeout(refresh, 5000); return; }
         window.location.reload();
       }
       (function connect() {

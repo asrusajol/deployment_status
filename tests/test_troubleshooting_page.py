@@ -346,3 +346,21 @@ def test_the_timer_choice_is_only_there_for_a_running_timer(page):
     create(client)
     client.post("/support/1/pause")
     assert 'name="timer"' not in client.get("/support/1").text
+
+
+def test_the_list_is_the_same_grid_as_request_and_says_who_asked(page):
+    client, _, _ = page
+    ask(client)
+    login_as(client, "rabbi")
+    client.post("/support/1/take")
+    html = client.get("/support").text
+    row = html.split('id="ts-table"')[1].split("<tbody>")[1].split("</tr>")[0]
+    assert "Outsider" in row and "<time" in row
+    assert 'data-column-order="dt-support-columns"' in html and 'data-grid-gear="dt-support-columns"' in html
+    assert 'id="ts-search"' in html and "card-fill" in html
+
+
+def test_an_empty_list_has_no_grid_controls(page):
+    client, _, _ = page
+    html = client.get("/support").text
+    assert "Nothing here yet" in html and "data-grid-gear" not in html and 'id="ts-search"' not in html

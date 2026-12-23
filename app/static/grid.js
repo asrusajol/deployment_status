@@ -5,7 +5,8 @@
 
    Layout (order, hidden, widths) is per browser in localStorage, under the table's
    data-column-order key — the server always renders the default order, so nothing
-   else depends on it. Sort and filter are not kept, as in the reference.
+   else depends on it. Sort and filter are not kept, as in the reference — except with
+   `remember` (Support, which reloads itself when something changes): for the tab's life.
 
    A table that pages on the server (Requests) passes `server` hooks, and sort and
    filter reload the page instead of rearranging the rows shown.
@@ -178,11 +179,21 @@
     // --- Sort and filter -------------------------------------------------------------
     var state = server ? { sort: server.sort || null, dir: server.dir || "asc", filters: server.filters || {} }
                        : { sort: null, dir: "asc", filters: {} };
+    var viewKey = key + "-view";
+    if (opts.remember) {
+      try {
+        var view = JSON.parse(sessionStorage.getItem(viewKey)) || {};
+        // Only columns this table has: a filter on a missing one would hide every row.
+        if (defaultOrder.indexOf(view.sort) !== -1) { state.sort = view.sort; state.dir = view.dir; }
+        Object.keys(view.filters || {}).forEach(function (k) { if (defaultOrder.indexOf(k) !== -1) state.filters[k] = view.filters[k]; });
+      } catch (err) {}
+    }
     function rowsOf(body) {
       return Array.prototype.filter.call(body.rows, function (row) { return !row.classList.contains("filler-row") && row.hasAttribute("data-grid-index"); });
     }
     function applySortFilter() {
       if (server) return;
+      if (opts.remember) { try { sessionStorage.setItem(viewKey, JSON.stringify(state)); } catch (err) {} }
       tables.forEach(function (table) {
         Array.prototype.forEach.call(table.tBodies, function (body) {
           var rows = rowsOf(body);

@@ -23,6 +23,8 @@ to days, stops and starts, and is often handed to a teammate halfway.
 - **Assigning** while your own timer runs asks: hand over (pause it, preselected) or work
   together (keep it running).
 - A job has a problem, an optional task (`T3139`) or order (`PR-03593`), and a project.
+- The list is the same grid as Request (`grid.js`), with who asked and when. Sort, filter and
+  search happen in the browser and survive the page reloading itself.
 - Time is counted per person with Start / Pause / Resume. Starting one job pauses that
   person's other one, so no hour is counted twice.
 - Finish shows the counted time per local day (`CRM_TIME_BOOKING_TIMEZONE`), rounded up to
