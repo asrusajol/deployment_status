@@ -54,6 +54,7 @@ def sync_users(db: Session, provider: TaskSourceProvider) -> SyncResult:
 
         user.name = info.name
         user.machine_group_id = info.machine_group_id
+        user.crm_machine_id = info.crm_machine_id
         user.last_synced_at = synced_at
         if info.email:
             user.email = info.email
@@ -192,6 +193,8 @@ def sync_user_contacts(db: Session, provider: TaskSourceProvider) -> ContactSync
     backfilled = 0
     for user in matched_users:
         contact = contacts_by_custom_id[user.source_system_id]
+        # Not counted as `changed`: that number is reported as "email/username updated".
+        user.crm_user_id = contact.crm_user_id
         changed = False
         if contact.email and user.email != contact.email:
             user.email = contact.email

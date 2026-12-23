@@ -34,6 +34,7 @@ class UserInfo:
     name: str
     machine_group_id: int | None = None
     email: str | None = None  # not in the Machines feed yet — see app/models/user.py
+    crm_machine_id: int | None = None  # Machines.id
 
 
 @dataclass
@@ -63,6 +64,7 @@ class UserContactInfo:
     name: str
     email: str | None = None
     username: str | None = None
+    crm_user_id: int | None = None  # Users.id
 
 
 # Deploy operations are matched by name, not by "pos" code — pos codes shift between
@@ -470,7 +472,7 @@ class InHouseTaskSourceProvider:
             "/odata/Machines",
             {
                 "$filter": "is_active eq true",
-                "$select": "custom_id,name,machine_group_id",
+                "$select": "id,custom_id,name,machine_group_id",
                 "$orderby": "custom_id asc",
             },
         )
@@ -479,6 +481,7 @@ class InHouseTaskSourceProvider:
                 source_system_id=str(row["custom_id"]),
                 name=row["name"],
                 machine_group_id=row.get("machine_group_id"),
+                crm_machine_id=row["id"],
             )
             for row in rows
         ]
@@ -572,7 +575,7 @@ class InHouseTaskSourceProvider:
             "/odata/Users",
             {
                 "$filter": "is_active eq true",
-                "$select": "custom_id,name,email,username",
+                "$select": "id,custom_id,name,email,username",
             },
         )
         return [
@@ -581,6 +584,7 @@ class InHouseTaskSourceProvider:
                 name=row["name"],
                 email=row.get("email"),
                 username=row.get("username"),
+                crm_user_id=row["id"],
             )
             for row in rows
         ]

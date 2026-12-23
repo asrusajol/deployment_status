@@ -119,14 +119,14 @@ def test_list_users_filters_active_and_maps_machine_fields():
         assert request.url.path == "/odata/Machines"
         params = request.url.params
         assert params["$filter"] == "is_active eq true"
-        assert params["$select"] == "custom_id,name,machine_group_id"
+        assert params["$select"] == "id,custom_id,name,machine_group_id"
         assert params["$orderby"] == "custom_id asc"
         return httpx.Response(
             200,
             json={
                 "value": [
-                    {"custom_id": "101088", "name": "Rajib Ahamad", "machine_group_id": 4},
-                    {"custom_id": "101099", "name": "Farhan Ahmed", "machine_group_id": None},
+                    {"id": 37, "custom_id": "101088", "name": "Rajib Ahamad", "machine_group_id": 4},
+                    {"id": 38, "custom_id": "101099", "name": "Farhan Ahmed", "machine_group_id": None},
                 ]
             },
         )
@@ -135,8 +135,8 @@ def test_list_users_filters_active_and_maps_machine_fields():
     users = provider.list_users()
 
     assert users == [
-        UserInfo(source_system_id="101088", name="Rajib Ahamad", machine_group_id=4),
-        UserInfo(source_system_id="101099", name="Farhan Ahmed", machine_group_id=None),
+        UserInfo(source_system_id="101088", name="Rajib Ahamad", machine_group_id=4, crm_machine_id=37),
+        UserInfo(source_system_id="101099", name="Farhan Ahmed", machine_group_id=None, crm_machine_id=38),
     ]
 
 
@@ -265,12 +265,13 @@ def test_list_user_contacts_covers_everyone_active_with_no_supervisor_filter():
         # Deliberately broader than list_team_leads() — no is_supervisor filter, since
         # this backfills contact info for every active person, not just supervisors.
         assert params["$filter"] == "is_active eq true"
-        assert params["$select"] == "custom_id,name,email,username"
+        assert params["$select"] == "id,custom_id,name,email,username"
         return httpx.Response(
             200,
             json={
                 "value": [
                     {
+                        "id": 123,
                         "custom_id": "101003",
                         "name": "Biprojit Roy",
                         "email": "bproy@schertech.com",
@@ -284,7 +285,7 @@ def test_list_user_contacts_covers_everyone_active_with_no_supervisor_filter():
     contacts = provider.list_user_contacts()
 
     assert contacts == [
-        UserContactInfo(source_system_id="101003", name="Biprojit Roy", email="bproy@schertech.com", username="biprojit")
+        UserContactInfo(source_system_id="101003", name="Biprojit Roy", email="bproy@schertech.com", username="biprojit", crm_user_id=123)
     ]
 
 

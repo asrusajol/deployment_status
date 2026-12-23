@@ -333,6 +333,21 @@ def test_sync_user_contacts_backfills_email_and_username_for_a_regular_developer
     assert user.role == UserRole.developer  # unchanged — contact sync never touches role
 
 
+def test_sync_users_stores_and_refreshes_the_crm_machine_id(db_session):
+    for machine_id in (37, 41):  # the CRM can recreate someone's machine under a new id
+        sync_users(db_session, FakeProvider([UserInfo(source_system_id="101088", name="A", crm_machine_id=machine_id)]))
+        assert db_session.query(User).one().crm_machine_id == machine_id
+
+
+def test_sync_user_contacts_stores_the_crm_user_id_without_counting_it_as_backfilled(db_session):
+    sync_users(db_session, FakeProvider([UserInfo(source_system_id="101088", name="A")]))
+    result = sync_user_contacts(
+        db_session, FakeProvider(user_contacts=[UserContactInfo(source_system_id="101088", name="A", crm_user_id=123)])
+    )
+    assert db_session.query(User).one().crm_user_id == 123
+    assert result.backfilled == 0  # the CLI reports this number as "email/username updated"
+
+
 def test_sync_user_contacts_skips_a_user_with_no_matching_machine_record(db_session):
     provider = FakeProvider(user_contacts=[UserContactInfo(source_system_id="541", name="Theodor Scherer")])
 
