@@ -69,7 +69,22 @@ Constraints, the `user_email` / `machine_custom_id` and Activity rows under
 - **The CRM accepts exact duplicates.** A Retry after a timeout can therefore book twice when
   the first request did arrive. The Retry button's tooltip says so.
 - **The API does not enforce the 12 h daily limit.** A 12 h booking on top of 1 h was accepted.
-- 59 of the 135 open orders have no project in the CRM; nothing is booked for those.
+- 59 of the 135 open orders have no project in the CRM (see the next decision).
+
+**No project → CRM-Internal (user, 2026-12-23).** This replaces "no-project requests are simply
+skipped" everywhere below. DB dump and test.local requests, which never carry CRM orders, and
+standard requests whose orders have no project are booked on `P009`, "CRM - Internal"
+(`CRM_TIME_BOOKING_DEFAULT_PROJECT`). The number is the same in production, because
+`crm.test.local` is filled from a dump of it. Details:
+
+- The CRM's id for `P009` is looked up when booking; if that fails, the booking is `failed` and
+  Retry sends it.
+- If only some of a request's orders have a project, only those projects are booked, as before.
+- If looking up an order's project fails, nothing goes to CRM-Internal: Retry looks again.
+- A failed CRM-Internal booking moves to the order's own project if it has been given one since.
+
+**One booking per click race.** The request row is locked while booking, so overlapping Retry or
+Deployed clicks send once.
 
 ## Why
 
@@ -169,7 +184,7 @@ Start → Deployed. Rounding and the long-span rule were chosen after that chang
 | Activity | Always `RGM` for now (will be defined later) — a setting, no UI |
 | Several projects on one request | One booking **per distinct project, full hours each** |
 | Trigger | `completed` only |
-| No project / booking fails | Request still completes; failure shows "Time not booked" + Retry; no-project requests are simply skipped |
+| No project / booking fails | Request still completes; failure shows "Time not booked" + Retry; no project → CRM-Internal (revised 2026-12-23) |
 | Comment | `Deployment request #<id> (<order custom ids>, <Test/Live>) from DevOps` |
 | Task/project in UI | Only used for booking |
 | Project source | Tracker looks up (approach A) |
@@ -249,7 +264,7 @@ Booked under **whoever clicked Deployed** (the deploy route's `current_user`), s
 by someone else (user's decision). Retry keeps the stored `booked_for_user_id`; it does
 not re-attribute to whoever clicks Retry.
 
-A request with no `crm_position_ids` books nothing and gets no rows.
+A request with no `crm_position_ids` is booked on CRM-Internal (revised 2026-12-23).
 
 **Unresolved projects** *(Claude's call, from the builder review — a silent skip here would
 break the anti-goals)*: at Deployed, any of the request's orders with
@@ -257,7 +272,8 @@ break the anti-goals)*: at Deployed, any of the request's orders with
 orders), and the result is saved onto `crm_orders`. Then:
 
 - order checked, has a project → booked as normal;
-- order checked, CRM says no project → skipped, no row (the user's "no project = skip");
+- order checked, CRM says no project → skipped if another order has one, otherwise
+  CRM-Internal (revised 2026-12-23);
 - live lookup failed → **one `failed` row with `project_custom_id` NULL** and reason
   "project could not be looked up"; Retry re-runs the lookup and, once resolved, replaces
   it with the real per-project rows. Postgres treats NULLs as distinct in the unique key,

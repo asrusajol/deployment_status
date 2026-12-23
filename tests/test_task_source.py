@@ -911,3 +911,24 @@ def test_book_time_refuses_to_send_without_a_creator_id():
 
     with pytest.raises(RuntimeError, match="user id"):
         _make_booking_provider(handler).book_time(BOOKING)
+
+
+def test_project_id_looks_up_the_crm_id_by_project_number():
+    def handler(request):
+        if request.url.path == "/api/login":
+            return httpx.Response(200, json={"token": "tok-1"})
+        assert request.url.path == "/odata/Projects"
+        assert request.url.params["$filter"] == "custom_id eq 'P009'"
+        return httpx.Response(200, json={"value": [{"id": 9, "custom_id": "P009"}]})
+
+    assert _make_provider(handler).project_id("P009") == 9
+
+
+def test_project_id_names_the_project_the_crm_does_not_have():
+    def handler(request):
+        if request.url.path == "/api/login":
+            return httpx.Response(200, json={"token": "tok-1"})
+        return httpx.Response(200, json={"value": []})
+
+    with pytest.raises(RuntimeError, match="no project P999"):
+        _make_provider(handler).project_id("P999")

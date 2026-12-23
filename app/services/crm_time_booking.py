@@ -41,7 +41,8 @@ def booking_comment(request_id: int, order_custom_ids: list[str], environment: D
     parts = list(order_custom_ids)
     if environment is not None:
         parts.append(environment.value.title())
-    return f"Deployment request #{request_id} ({', '.join(parts)}) from DevOps"
+    details = f" ({', '.join(parts)})" if parts else ""
+    return f"Deployment request #{request_id}{details} from DevOps"
 
 
 # --- booking a completed request -------------------------------------------------------
@@ -89,8 +90,8 @@ def book_request_time(
     force: bool = False,
 ) -> BookingOutcome | None:
     """Book the request's Start → Deployed time against each distinct project behind its
-    CRM positions, recording one CrmTimeBooking per project. Returns None when booking is
-    off or there is nothing to book.
+    CRM positions, or against the default project (CRM-Internal) when there is none,
+    recording one CrmTimeBooking per project. Returns None when booking is off.
 
     Never raises for a CRM problem: the request is already completed when this runs, and
     a down CRM must not turn that into an error — failures become `failed` rows instead.
@@ -98,9 +99,8 @@ def book_request_time(
     """
     if not settings.task_api_time_booking_path:
         return None
+    # Empty for DB dump and test.local requests, which never carry CRM orders.
     position_ids = _parse_ids(deployment_request.crm_position_ids)
-    if not position_ids:
-        return None
     execution = db.query(DeploymentExecution).filter_by(request_id=deployment_request.id).one_or_none()
     if execution is None or execution.started_at is None or execution.completed_at is None:
         return None
@@ -124,8 +124,8 @@ def book_request_time(
     orders = list({position.order.id: position.order for position in positions}.values())
 
     # Orders the sync hasn't looked up yet (created minutes ago, or its lookup failed), and
-    # ones that had no project when checked — the task may have been given one since, and
-    # skipping them would book nothing without any sign. Only this request's orders, so cheap.
+    # ones that had no project when checked — the task may have been given one since. Only
+    # this request's orders, so cheap.
     lookup_error = None
     unchecked = [order for order in orders if order.project_checked_at is None or not order.project_custom_id]
     if unchecked:
@@ -142,6 +142,9 @@ def book_request_time(
         if order.project_custom_id:
             crm_id_by_project[order.project_custom_id] = order.project_crm_id
             order_ids_by_project.setdefault(order.project_custom_id, []).append(order.custom_id)
+    # Not while a lookup is failing: the order may well have a project of its own.
+    if not order_ids_by_project and not lookup_error:
+        order_ids_by_project[settings.crm_time_booking_default_project] = [order.custom_id for order in orders]
 
     # Two overlapping clicks (Retry, Book anyway, Deployed) must not both send: the CRM accepts
     # exact duplicates. The second waits here until the first commits, then reads its result.
@@ -150,8 +153,6 @@ def book_request_time(
         row.project_custom_id: row
         for row in db.query(CrmTimeBooking).filter_by(request_id=deployment_request.id).populate_existing()
     }
-    if not order_ids_by_project and not lookup_error and not existing:
-        return None
 
     hours = booking_hours(execution.started_at, execution.completed_at)
     user = db.get(User, booked_for_id)
@@ -192,8 +193,6 @@ def book_request_time(
             # The CRM defines employees as machines: machine hours are the person's hours
             # (decided by the user), so not EMPLOYEE or EMPLOYEE_MACHINE.
             "registered_times_type": "MACHINE",
-            "project_id": crm_id_by_project[project_custom_id],
-            "registerable_id": crm_id_by_project[project_custom_id],
             "registerable_type": CRM_PROJECT_TYPE,
             "standard_value_key_activity_type_id": settings.crm_time_booking_activity_type_id,
             "task_id": None,
@@ -204,7 +203,8 @@ def book_request_time(
         row.attempts = (row.attempts or 0) + 1
         row.last_attempt_at = now
         try:
-            get_provider().book_time(payload)
+            project_id = crm_id_by_project.get(project_custom_id) or get_provider().project_id(project_custom_id)
+            get_provider().book_time({**payload, "project_id": project_id, "registerable_id": project_id})
         except Exception as exc:
             row.status = FAILED
             row.error = _reason(exc)
@@ -213,23 +213,26 @@ def book_request_time(
             row.error = None
             row.booked_at = now
 
-    # The single "couldn't look up the project" row: kept while a lookup is failing,
-    # removed once every order resolved (its projects are now real rows above).
-    stale = existing.get(None)
     if lookup_error:
+        # The single "couldn't look up the project" row, kept while a lookup is failing.
         row = row_for(None)
         row.status = FAILED
         row.error = lookup_error
         row.attempts = (row.attempts or 0) + 1
         row.last_attempt_at = now
-    elif stale is not None:
-        db.delete(stale)
+    else:
+        # Every order resolved, so its projects are real rows above: drop that row, and an
+        # unsent default-project one if an order has been given a project since.
+        for key in (None, settings.crm_time_booking_default_project):
+            row = existing.get(key)
+            if row is not None and row not in rows and row.status != BOOKED:
+                db.delete(existing.pop(key))
 
     # Rows from an earlier attempt that this one didn't touch (e.g. already booked) still
     # belong to the outcome the caller reports.
     rows += [row for key, row in existing.items() if key is not None and row not in rows]
     db.commit()
-    return BookingOutcome(bookings=rows) if rows else None
+    return BookingOutcome(bookings=rows)
 
 
 def retry_request_time(

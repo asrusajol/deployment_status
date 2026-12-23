@@ -83,6 +83,11 @@ class FakeCrm:
         self.lookups = []
         self.booked = []
 
+    def project_id(self, custom_id):
+        if self.lookup_error is not None:
+            raise self.lookup_error
+        return {"P009": 9}[custom_id]
+
     def lookup_order_projects(self, orders):
         self.lookups.append(dict(orders))
         if self.lookup_error is not None:
@@ -174,17 +179,72 @@ def test_books_one_booking_per_distinct_project_with_full_hours_each(db):
     assert crm.lookups == []  # every order was already checked by the sync
 
 
-def test_a_request_without_crm_positions_books_nothing(db):
+@pytest.mark.parametrize(
+    "request_type, environment, comment",
+    [
+        (RequestType.db_dump_restore, None, "Deployment request #1 from DevOps"),
+        (RequestType.test_local, None, "Deployment request #1 from DevOps"),
+        (RequestType.standard, DeploymentEnvironment.live, "Deployment request #1 (Live) from DevOps"),
+    ],
+)
+def test_a_request_without_orders_is_booked_on_crm_internal(db, request_type, environment, comment):
     request = _seed(db)
-    request.crm_position_ids = None
+    request.crm_position_ids, request.request_type, request.environment = None, request_type, environment
     db.commit()
     crm = FakeCrm()
 
-    assert book_request_time(db, request, booked_for_id=3, provider_factory=lambda: crm, settings=ON) is None
-    assert crm.booked == [] and db.query(CrmTimeBooking).count() == 0
+    book_request_time(db, request, booked_for_id=3, provider_factory=lambda: crm, settings=ON)
+
+    assert [(p["project_id"], p["registerable_id"], p["hours_split"], p["comment"]) for p in crm.booked] == [
+        (9, 9, 1.75, comment)
+    ]
+    assert _rows(db)["P009"].status == "booked"
 
 
-def test_an_order_the_crm_says_has_no_project_is_skipped_without_a_row(db):
+def test_orders_without_any_project_are_booked_on_crm_internal(db):
+    request = _seed(db, orders=((1, None), (2, None)))
+    crm = FakeCrm()
+
+    book_request_time(db, request, booked_for_id=3, provider_factory=lambda: crm, settings=ON)
+
+    assert [(p["project_id"], p["comment"]) for p in crm.booked] == [
+        (9, "Deployment request #1 (PR-00001, PR-00002, Live) from DevOps")
+    ]
+
+
+def test_crm_internal_that_cannot_be_found_is_a_failed_booking_that_retry_sends(db):
+    request = _seed(db)
+    request.crm_position_ids = None
+    db.commit()
+    crm = FakeCrm(lookup_error=httpx.ConnectError("CRM down"))
+
+    book_request_time(db, request, booked_for_id=3, provider_factory=lambda: crm, settings=ON)
+
+    assert (_rows(db)["P009"].status, crm.booked) == ("failed", [])
+
+    crm.lookup_error = None
+    retry_request_time(db, request, provider_factory=lambda: crm, settings=ON)
+
+    assert _rows(db)["P009"].status == "booked"
+    assert [p["project_id"] for p in crm.booked] == [9]
+
+
+def test_a_failed_crm_internal_booking_moves_to_the_project_the_order_got_since(db):
+    # Left behind, the P009 row would show "Time not booked" forever: nothing sends it again.
+    request = _seed(db, orders=((1, None),))
+    crm = FakeCrm(book_errors=[httpx.ReadTimeout("slow")])
+    book_request_time(db, request, booked_for_id=3, provider_factory=lambda: crm, settings=ON)
+    assert _rows(db)["P009"].status == "failed"
+
+    crm.projects = {1: OrderProjectInfo("T-4523", 130, "P106")}
+    outcome = retry_request_time(db, request, provider_factory=lambda: crm, settings=ON)
+
+    assert {key: row.status for key, row in _rows(db).items()} == {"P106": "booked"}
+    assert [p["project_id"] for p in crm.booked] == [130]
+    assert outcome.toast_suffix() == "time booked (1.75 h)"
+
+
+def test_an_order_without_a_project_is_skipped_when_another_order_has_one(db):
     request = _seed(db, orders=((1, None), (2, "P007")))
     crm = FakeCrm()
 

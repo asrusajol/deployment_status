@@ -44,6 +44,9 @@ class Settings(BaseSettings):
     # The CRM's StandardValueKeyActivityTypes.id for every booking: 1 is "RGM" (checked
     # 2026-12-23).
     crm_time_booking_activity_type_id: str = "1"
+    # Project number (custom_id) for requests without any project: DB dump, test.local, and
+    # standard requests whose orders have none. P009 is "CRM - Internal" (the user's decision).
+    crm_time_booking_default_project: str = "P009"
     # A deployment left open overnight must not book a day's worth of hours unseen: over this,
     # the booking is held and flagged until someone confirms it.
     crm_time_booking_max_hours: float = 8

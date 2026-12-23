@@ -253,6 +253,8 @@ class TaskSourceProvider(Protocol):
 
     def lookup_order_projects(self, orders: dict[int, int | None]) -> dict[int, "OrderProjectInfo"]: ...
 
+    def project_id(self, custom_id: str) -> int: ...
+
     def book_time(self, payload: dict) -> None: ...
 
 
@@ -474,6 +476,13 @@ class InHouseTaskSourceProvider:
                 project_custom_id=str(project["custom_id"]) if project else None,
             )
         return result
+
+    def project_id(self, custom_id: str) -> int:
+        """The CRM's own id of the project with this number, e.g. "P009"."""
+        rows = self._odata_get_all("/odata/Projects", {"$filter": f"custom_id eq '{custom_id}'", "$select": "id,custom_id"})
+        if not rows:
+            raise RuntimeError(f"the CRM has no project {custom_id}")
+        return rows[0]["id"]
 
     def book_time(self, payload: dict) -> None:
         """POST one time booking, created by the account the tracker logs in with. Raises on

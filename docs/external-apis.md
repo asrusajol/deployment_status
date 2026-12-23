@@ -356,6 +356,9 @@ timeout; any non-2xx counts as failed.
   They count in the CRM's machine totals, not in "Report Hours Employee".
 - `standard_value_key_activity_type_id`: `CRM_TIME_BOOKING_ACTIVITY_TYPE_ID`; 1 is `RGM`.
 - These ids are only valid in the CRM they were synced from.
+- No project (DB dump, test.local, orders without one): booked on
+  `CRM_TIME_BOOKING_DEFAULT_PROJECT`, default `P009` "CRM - Internal". Its id is read first with
+  `GET {root}/odata/Projects?$filter=custom_id eq 'P009'&$select=id,custom_id`.
 - Verified on `crm.test.local`, 2026-12-23. The CRM accepts an exact duplicate, and its API does
   not enforce the 12 h daily limits shown on the Time Record page.
 

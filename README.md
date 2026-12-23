@@ -476,15 +476,16 @@ Books each deployment's time in the CRM's TimeVisu when it is marked Deployed
 4. Booking stays **off** until `.env` has
    `TASK_API_TIME_BOOKING_PATH=/time-visu/registered-times`. Optional:
    `CRM_TIME_BOOKING_ACTIVITY_TYPE_ID` (default `1`, the CRM's `RGM`),
-   `CRM_TIME_BOOKING_MAX_HOURS` (default 8) and `CRM_TIME_BOOKING_TIMEZONE` (default
-   `Asia/Dhaka`). Then restart.
+   `CRM_TIME_BOOKING_DEFAULT_PROJECT` (default `P009`, "CRM - Internal", for requests without
+   any project), `CRM_TIME_BOOKING_MAX_HOURS` (default 8) and `CRM_TIME_BOOKING_TIMEZONE`
+   (default `Asia/Dhaka`). Then restart.
 5. Rollback: revert the code. The new columns and tables can stay; the old code ignores
    them.
 
-**Never point a database filled from one CRM at another.** User, machine and project ids are
-only valid in the CRM they came from, and an order's project is not looked up again once
-found, so time could be booked on the wrong person or project. Give production its own
-database, filled from the production CRM.
+**Never point a database filled from one CRM at another.** `crm.test.local` is filled from a
+dump of production, so older ids match, but anything created since the dump can differ. An
+order's project is not looked up again once found, so time could be booked on the wrong
+person or project. Give production its own database, filled from the production CRM.
 
 The CRM login token is kept in `crm_api_session` in plain text and works for up to 12 hours,
 so treat database dumps as sensitive.
