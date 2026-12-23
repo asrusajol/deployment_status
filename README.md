@@ -464,20 +464,30 @@ Books each deployment's time in the CRM's TimeVisu when it is marked Deployed
 (`docs/superpowers/specs/2026-12-13-crm-time-booking-design.md`).
 
 1. Check the live schema is on `d7a3f1c9e2b4` (`alembic current`), then run `alembic
-   upgrade head` **before** restarting (revision `f3b8c2d9a1e7`: four nullable columns on
-   `crm_orders`, new table `crm_time_bookings`). Restarting first gives 500s on
-   `/requests` and crashes `sync-orders` until the migration runs. Then restart.
-2. From the next `sync-orders` run, each new order's task and project are looked up
+   upgrade head` **before** restarting (it ends at `e4a9c7b2d810`: new nullable columns on
+   `crm_orders` and `users`, new tables `crm_time_bookings` and `crm_api_session`).
+   Restarting first gives 500s and crashes the syncs until the migration runs. Then restart.
+2. Run `python -m app.cli sync-roster` once. It stores each person's CRM user id and machine
+   id; until then their bookings fail with "run the roster sync, then Retry".
+3. From the next `sync-orders` run, each new order's task and project are looked up
    (`/odata/Tasks`, `/odata/ProdOrders`, `/odata/Projects`). If those calls fail, the
    orders still sync, but the run prints `Task/project lookup failed: …` and exits 1 —
    watch the first few runs' log.
-3. Booking itself stays **off** until the CRM's booking endpoint is live. Then set in
-   `.env`: `TASK_API_TIME_BOOKING_PATH` (the endpoint's path under `TASK_API_BASE_URL`),
-   and optionally `CRM_TIME_BOOKING_ACTIVITY` (default `RGM`),
+4. Booking stays **off** until `.env` has
+   `TASK_API_TIME_BOOKING_PATH=/time-visu/registered-times`. Optional:
+   `CRM_TIME_BOOKING_ACTIVITY_TYPE_ID` (default `1`, the CRM's `RGM`),
    `CRM_TIME_BOOKING_MAX_HOURS` (default 8) and `CRM_TIME_BOOKING_TIMEZONE` (default
-   `Asia/Dhaka`), and restart.
-4. Rollback: revert the code. The new columns and table can stay; the old code ignores
+   `Asia/Dhaka`). Then restart.
+5. Rollback: revert the code. The new columns and tables can stay; the old code ignores
    them.
+
+**Never point a database filled from one CRM at another.** User, machine and project ids are
+only valid in the CRM they came from, and an order's project is not looked up again once
+found, so time could be booked on the wrong person or project. Give production its own
+database, filled from the production CRM.
+
+The CRM login token is kept in `crm_api_session` in plain text and works for up to 12 hours,
+so treat database dumps as sensitive.
 
 ## Syncing shopfloor-suite's main-branch release status
 

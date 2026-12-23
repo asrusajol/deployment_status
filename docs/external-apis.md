@@ -12,9 +12,10 @@ Nothing else talks to the network: no SMTP, no LDAP, no webhooks, and the browse
 no third-party assets (fonts and icons are served from `app/static/fonts/`). Client
 system URLs on the Clients page are rendered as links only; the app never requests them.
 
-All calls are **read-only** on the remote side. None of them run while a page is being
-rendered: they run from cron through `python -m app.cli …`, or from one button on the New
-Request form, and write into local Postgres tables that the pages then read.
+All calls are **read-only** on the remote side, except the time booking sent when a request
+is marked Deployed. None of them run while a page is being
+rendered: they run from cron through `python -m app.cli …`, or from a click (the New
+Request form's sync button, Mark Deployed, Retry), and write into local Postgres tables that the pages then read.
 
 ---
 
@@ -31,8 +32,10 @@ Request form, and write into local Postgres tables that the pages then read.
 | `POST /requests/new/sync-deployable-tasks` | on click, any logged-in user | same as `sync-orders` | same as `sync-orders` |
 | `app.cli sync-users` / `sync-teams` / `sync-clients` | manual | the matching slice of `sync-roster` | as above |
 
-Each CLI run, and each click of the web button, builds a new provider. So every run starts
-with a fresh `POST /login`: tokens are never stored between runs.
+"CRM login" in the table means *if needed*: the token is kept in `crm_api_session` (one row,
+`app/services/crm_token_store.py`) and shared by the CLI and the web app until the CRM
+rejects it, which happens after 12 hours. A token saved for another `TASK_API_BASE_URL` or
+username is ignored. It is stored as plain text, so treat a database dump accordingly.
 
 ---
 
@@ -67,19 +70,19 @@ curl -s -H "Authorization: Bearer $TOKEN" "http://crm.test.local/odata/MachineGr
 ### 3. Users: Machines (active employees)
 
 ```
-http://crm.test.local/odata/Machines?%24filter=is_active+eq+true&%24select=custom_id%2Cname%2Cmachine_group_id&%24orderby=custom_id+asc&%24top=100&%24skip=0
+http://crm.test.local/odata/Machines?%24filter=is_active+eq+true&%24select=id%2Ccustom_id%2Cname%2Cmachine_group_id&%24orderby=custom_id+asc&%24top=100&%24skip=0
 ```
 ```bash
-curl -s -H "Authorization: Bearer $TOKEN" "http://crm.test.local/odata/Machines?%24filter=is_active+eq+true&%24select=custom_id%2Cname%2Cmachine_group_id&%24orderby=custom_id+asc&%24top=100&%24skip=0"
+curl -s -H "Authorization: Bearer $TOKEN" "http://crm.test.local/odata/Machines?%24filter=is_active+eq+true&%24select=id%2Ccustom_id%2Cname%2Cmachine_group_id&%24orderby=custom_id+asc&%24top=100&%24skip=0"
 ```
 
 ### 4. User contact info: Users
 
 ```
-http://crm.test.local/odata/Users?%24filter=is_active+eq+true&%24select=custom_id%2Cname%2Cemail%2Cusername&%24top=100&%24skip=0
+http://crm.test.local/odata/Users?%24filter=is_active+eq+true&%24select=id%2Ccustom_id%2Cname%2Cemail%2Cusername&%24top=100&%24skip=0
 ```
 ```bash
-curl -s -H "Authorization: Bearer $TOKEN" "http://crm.test.local/odata/Users?%24filter=is_active+eq+true&%24select=custom_id%2Cname%2Cemail%2Cusername&%24top=100&%24skip=0"
+curl -s -H "Authorization: Bearer $TOKEN" "http://crm.test.local/odata/Users?%24filter=is_active+eq+true&%24select=id%2Ccustom_id%2Cname%2Cemail%2Cusername&%24top=100&%24skip=0"
 ```
 
 ### 5. Team leads: Users with userGroup
@@ -169,8 +172,10 @@ So with `TASK_API_BASE_URL=http://crm.test.local/api`, OData calls go to
 ### Transport behaviour (all CRM calls)
 
 - `httpx.Client`, **30 s** timeout, synchronous.
-- Every call after login sends `Authorization: Bearer <token>`.
-- A **401** triggers one re-login and one retry; a second failure raises.
+- Every call after login sends `Authorization: Bearer <token>` and `Accept: application/json`.
+  The `Accept` matters: without it the CRM answers an expired token with 403, not 401.
+- A **401** triggers one re-login (saving the new token) and one retry; a second failure
+  raises. No other error is retried.
 - Any other non-2xx raises `httpx.HTTPStatusError` (`raise_for_status`).
 - OData lists are paged with `$top=100&$skip=N` and stop on the first page shorter
   than 100 rows. The code never relies on an `@odata.count` field.
@@ -183,7 +188,7 @@ Request body (JSON):
 { "username": "<TASK_API_USERNAME>", "password": "<TASK_API_PASSWORD>", "ignorePermissions": true }
 ```
 
-Reads: top-level `token`. If it's missing, raises `RuntimeError` naming the keys it got
+Reads: top-level `token`, and `user.id` (the creator of time bookings). If `token` is missing, raises `RuntimeError` naming the keys it got
 instead.
 
 ### `GET {root}/odata/MachineGroups` → teams
@@ -204,10 +209,10 @@ Employees are modelled as "Machines" in the CRM.
 | Param | Value |
 |---|---|
 | `$filter` | `is_active eq true` |
-| `$select` | `custom_id,name,machine_group_id` |
+| `$select` | `id,custom_id,name,machine_group_id` |
 | `$orderby` | `custom_id asc` |
 
-Reads: `custom_id`, `name`, `machine_group_id`. Upserts `users` keyed on
+Reads: `id` (→ `users.crm_machine_id`), `custom_id`, `name`, `machine_group_id`. Upserts `users` keyed on
 `source_system_id = custom_id`. New users get role `developer`; existing roles are never
 changed. Called by `list_users()` → `sync_users()`.
 
@@ -216,9 +221,9 @@ changed. Called by `list_users()` → `sync_users()`.
 | Param | Value |
 |---|---|
 | `$filter` | `is_active eq true` |
-| `$select` | `custom_id,name,email,username` |
+| `$select` | `id,custom_id,name,email,username` |
 
-Reads: `custom_id`, `email`, `username`. Matches existing `users` by `custom_id` and
+Reads: `id` (→ `users.crm_user_id`), `custom_id`, `email`, `username`. Matches existing `users` by `custom_id` and
 backfills email and username. Never creates users and never changes roles. Called by
 `list_user_contacts()` → `sync_user_contacts()`.
 
@@ -322,24 +327,35 @@ http://crm.test.local/odata/Tasks?%24filter=id+eq+4523+or+id+eq+4530&%24select=i
 
 ### `POST {base}{TASK_API_TIME_BOOKING_PATH}` → time booking
 
-Path: `/time-visu/external/registered-times` (verified on crm2.test.local, 2026-12-14).
-Booking stays off until `TASK_API_TIME_BOOKING_PATH` is set. Bearer token from `/login`;
-**10 s** timeout; any non-2xx counts as failed. Required: `user_email`,
-`project_custom_id`, `date`, `hours` (422 otherwise). Success is `201` with the stored
-booking under `data`, including `user_registered_time_id` and `machine_registered_time_id`.
+Path: `/time-visu/registered-times`, the one the CRM's own Time Record page uses. Booking
+stays off until `TASK_API_TIME_BOOKING_PATH` is set. Bearer token from `/login`; **10 s**
+timeout; any non-2xx counts as failed.
 
 ```json
 {
-  "type": "EMPLOYEE_MACHINE",
-  "user_email": "<email of whoever clicked Deployed>",
-  "project_custom_id": "P106",
-  "machine_custom_id": "<their CRM Machines custom_id>",
-  "activity": "RGM",
-  "date": "2026-12-13",
-  "hours": 1.75,
+  "hours_split": 1.75,
+  "user_id_creator": 59,
+  "user_id": 123,
+  "machine_id": 37,
+  "registered_times_type": "MACHINE",
+  "project_id": 130,
+  "registerable_id": 130,
+  "registerable_type": "App\\Models\\TaskVisu\\Project",
+  "standard_value_key_activity_type_id": "1",
+  "task_id": null,
+  "prod_order_pos_operation_id": null,
+  "date": "2026-12-23",
   "comment": "Deployment request #1234 (PR-04100, Live) from DevOps"
 }
 ```
+
+- `user_id` / `machine_id`: `users.crm_user_id` / `crm_machine_id` of whoever clicked
+  Deployed, filled by `sync-roster`. Missing → the booking fails without calling the CRM.
+- `user_id_creator`: the account the tracker logs in with.
+- `MACHINE`: this CRM defines employees as machines, so machine hours are the person's hours.
+  They count in the CRM's machine totals, not in "Report Hours Employee".
+- `standard_value_key_activity_type_id`: `CRM_TIME_BOOKING_ACTIVITY_TYPE_ID`; 1 is `RGM`.
+- These ids are only valid in the CRM they were synced from.
 
 One call per distinct project behind the request, each with the full hours (Start →
 Deployed, rounded up to 0.25 h). Over `CRM_TIME_BOOKING_MAX_HOURS` (8) nothing is sent
