@@ -1,0 +1,46 @@
+# Troubleshooting time — design
+
+Status: built on `feature/troubleshooting-time`. Plan approved by the user on 2026-12-23.
+
+## Why
+
+Time was only booked in the CRM for deployment requests. Troubleshooting takes from minutes
+to days, stops and starts, and is often handed to a teammate halfway.
+
+## What it does
+
+- A **Troubleshooting** page, and a tab in New Request, for the deploy team and admins.
+- A job has a problem, an optional task (`T3139`) or order (`PR-03593`), and a project.
+- Time is counted per person with Start / Pause / Resume. Starting one job pauses that
+  person's other one, so no hour is counted twice.
+- Finish shows the counted time per local day (`CRM_TIME_BOOKING_TIMEZONE`), rounded up to
+  0.25 h per day. Every day can be corrected, added by hand or set to 0 (left out).
+- Send books **one CRM entry per person per day**. Nothing is sent before that.
+- Teammates are assigned with a note, then join (own timer, own hours, own entries) or
+  decline with a reason. The job closes when everyone who joined has finished and nobody is
+  still being waited for.
+
+## Decisions
+
+- **Not a request type.** Pauses, several days, several people and tasks without an order
+  don't fit `deployment_requests` / `deployment_executions`, and deployments stay untouched.
+  Only the CRM payload is shared (`time_payload()` in `app/services/crm_time_booking.py`).
+- **Project:** chosen, else the task's or order's, else `CRM_TIME_BOOKING_DEFAULT_PROJECT`.
+  When the CRM can't be asked, the timer still starts and the project must be chosen at
+  Finish; it never falls back to the internal project silently.
+- **Task link:** the entry's `task_id` is set when the time goes on the task's own project
+  (checked on `crm.test.local` 2026-12-23: accepted, and shown on the task). Otherwise the
+  number is only in the comment, because the CRM accepts a mismatched pair.
+- **Finish stops the timer when the hours page was opened,** so what was checked is booked.
+- Over `CRM_TIME_BOOKING_MAX_HOURS` on one day needs a tick to confirm.
+- No time in the future: no later day, and today never holds more hours than have passed.
+- **Sending** locks and commits day by day: a double click books once, and Retry only sends
+  what isn't booked. After a timeout the CRM may have saved the entry; the page says to check.
+- Sent days are locked and the job can't be resumed: corrections are made in the CRM.
+- A job can be deleted by whoever opened it, or an admin, until something was sent, and never
+  while a teammate has time on it.
+- People on a job, its opener and admins can see it. Everyone else gets a 404.
+
+## Not included
+
+Reports, approval, email alerts, and editing entries already in the CRM.

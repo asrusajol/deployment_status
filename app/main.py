@@ -16,6 +16,7 @@ from app.routers.dashboard import router as dashboard_router
 from app.routers.management import router as management_router
 from app.routers.release_tracker import router as release_tracker_router
 from app.routers.seeder_collection import router as seeder_collection_router
+from app.routers.troubleshooting import router as troubleshooting_router
 from app.theme import DEFAULT_THEME, THEME_COOKIE, THEME_COOKIE_MAX_AGE, THEMES
 from app.ws import manager
 
@@ -45,6 +46,8 @@ async def theme_middleware(request: Request, call_next):
     else:
         request.state.theme = cookie if cookie in THEMES else DEFAULT_THEME
     request.state.theme_options = list(THEMES.items())
+    # base.html shows the Troubleshooting link to this team only (the routes check it too).
+    request.state.deploy_team_id = settings.task_api_deployable_machine_group_id
     response = await call_next(request)
     if requested in THEMES:
         response.set_cookie(THEME_COOKIE, requested, max_age=THEME_COOKIE_MAX_AGE, samesite="lax")
@@ -58,6 +61,7 @@ app.include_router(dashboard_router)
 app.include_router(release_tracker_router)
 app.include_router(seeder_collection_router)
 app.include_router(clients_router)
+app.include_router(troubleshooting_router)
 
 
 @app.exception_handler(NotAuthenticatedError)

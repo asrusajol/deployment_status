@@ -2,7 +2,7 @@ import enum
 from datetime import datetime
 
 from sqlalchemy import Boolean, DateTime, Enum, Integer, String
-from sqlalchemy.orm import Mapped, mapped_column, relationship
+from sqlalchemy.orm import Mapped, mapped_column, object_session, relationship
 
 from app.database import Base
 
@@ -82,3 +82,11 @@ class User(Base):
         viewonly=True,
         uselist=False,
     )
+
+    @property
+    def troubleshooting_requests(self) -> int:
+        """Jobs a teammate asked this person to join, for the menu badge (base.html, which
+        every router renders — hence here rather than in each page's context)."""
+        from app.models.troubleshooting import ASSIGNED, TroubleshootingMember
+
+        return object_session(self).query(TroubleshootingMember).filter_by(user_id=self.id, status=ASSIGNED).count()

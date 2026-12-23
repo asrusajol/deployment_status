@@ -236,11 +236,15 @@ def can_edit_client_version_status(current_user: User, row, environment) -> bool
     return current_user.id == recorded_by
 
 
+def can_deploy(user: User, settings: Settings) -> bool:
+    return user.role == UserRole.admin or _is_deploy_team_member(user, settings)
+
+
 def require_deploy_team_member(
     current_user: User = Depends(require_login), settings: Settings = Depends(get_settings)
 ) -> User:
     """Only an admin, or a member of the deploy team (MG-00013 / "Team Rajib" today, via
     `task_api_deployable_machine_group_id`), may mark a request deployed."""
-    if current_user.role == UserRole.admin or _is_deploy_team_member(current_user, settings):
+    if can_deploy(current_user, settings):
         return current_user
     raise HTTPException(status_code=403, detail="Only a member of the deploy team (or an admin) can deploy")

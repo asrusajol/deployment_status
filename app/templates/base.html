@@ -84,16 +84,20 @@
     {% if show_nav %}
     <aside class="sidenav" id="sidenav">
       <nav>
-        {% macro nav_item(href, label, icon_name, active) -%}
+        {% macro nav_item(href, label, icon_name, active, badge=0) -%}
           <a href="{{ href }}" class="nav-item{{ ' active' if active }}" title="{{ label }}"{% if active %} aria-current="page"{% endif %}>
             <span class="nav-ico">{{ icon(icon_name) }}</span>
             <span class="nav-label">{{ label }}</span>
+            {% if badge %}<span class="nav-badge" title="{{ badge }} assigned to you">{{ badge }}</span>{% endif %}
             {% if active %}<span class="nav-dot"></span>{% endif %}
           </a>
         {%- endmacro %}
         {{ nav_item("/dashboard", "Dashboard", "dashboard", path in ("/", "/dashboard")) }}
         {{ nav_item("/dashboard/history", "History", "history", path.startswith("/dashboard/history")) }}
         {{ nav_item("/requests", "Request", "request", path.startswith("/requests")) }}
+        {% if current_user.role.value == "admin" or current_user.machine_group_id == request.state.deploy_team_id %}
+          {{ nav_item("/troubleshooting", "Troubleshooting", "task", path.startswith("/troubleshooting"), current_user.troubleshooting_requests) }}
+        {% endif %}
         {{ nav_item("/release-tracker", "Release Tracker", "calendar", path.startswith("/release-tracker")) }}
         {% if current_user.role.value in ("admin", "devops") %}
           {{ nav_item("/seeder-collection", "Seeder Collection", "shield", path.startswith("/seeder-collection")) }}

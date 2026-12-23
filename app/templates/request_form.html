@@ -1,5 +1,6 @@
 {% extends "base_dialog.html" if request.query_params.get("dialog") == "1" else "base.html" %}
 {% from "_icons.html" import icon %}
+{% from "_troubleshooting_fields.html" import new_job_form %}
 {% block title %}New Deployment Request — Deployment Tracker{% endblock %}
 {% block content %}
   {# Undesigned page in the reference's frame: one card, the title in its toolbar. #}
@@ -26,6 +27,11 @@
     <button type="button" class="tab-button" data-tab="test_local">
       Test.local Deployment
     </button>
+    {% if ts %}
+    <button type="button" class="tab-button" data-tab="troubleshooting">
+      Troubleshooting
+    </button>
+    {% endif %}
   </div>
 
   <section id="tab-standard" class="tab-panel">
@@ -233,6 +239,12 @@
       <button type="submit">Submit Request</button>
     </form>
   </section>
+
+  {% if ts %}
+  <section id="tab-troubleshooting" class="tab-panel" hidden>
+    {{ new_job_form(ts, ts_submitted, cancel=False) }}
+  </section>
+  {% endif %}
 
   <script>
     (function () {

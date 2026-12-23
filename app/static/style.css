@@ -2577,3 +2577,37 @@ dialog.form-dialog.is-small { width: 480px; }
 /* .subtitle's negative top margin is for a note under a heading; under a table (the
    Clients page's closing note) it pulled the text up into the last row. */
 .table-scroll + .subtitle { margin-top: 12px; }
+
+/* --- Troubleshooting ---------------------------------------------------------- */
+.nav-badge { min-width: 18px; padding: 0 5px; border-radius: 9px; background: var(--sapButton_Emphasized_Background); color: var(--sapButton_Emphasized_TextColor); font-size: 12px; font-weight: 700; line-height: 18px; text-align: center; }
+.nav-collapsed .nav-badge { position: absolute; margin: -16px 0 0 22px; }
+.ts-table td a { color: var(--sapBrandColor); }
+.ts-table .ts-time { white-space: nowrap; }
+.ts-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.ts-table td a.btn { text-decoration: none; }
+.ts-actions .inline-form button.btn-std, .ts-more .inline-form button.btn-std { background: var(--sapButton_Background); border: 1px solid var(--sapButton_BorderColor); color: var(--sapButton_TextColor); }
+.ts-table td a.btn-emph { color: var(--sapButton_Emphasized_TextColor); }
+.ts-waiting { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 12px; padding: 12px; border-top: 1px solid var(--sapList_BorderColor); font-size: 14px; }
+.ts-waiting-text { flex: 1 1 320px; display: flex; flex-direction: column; gap: 4px; }
+.ts-note { margin: 4px 0 0; white-space: pre-line; overflow-wrap: anywhere; }
+.ts-problem { margin: 0; font-weight: 700; overflow-wrap: anywhere; }
+.ts-heading { margin: 16px 0 8px; font-size: 14px; color: var(--sapTitleColor); }
+.ts-members { margin: 0; padding: 0; list-style: none; font-size: 14px; }
+.ts-members li { padding: 6px 0; border-bottom: 1px solid var(--sapList_BorderColor); }
+.ts-members .inline-form { display: inline-flex; }
+.ts-more { margin-top: 12px; }
+.ts-waiting .ts-more { margin-top: 0; }
+.ts-more > summary { display: inline-flex; list-style: none; cursor: pointer; }
+.ts-more > .inline-form { margin-top: 8px; font-size: 14px; }
+.ts-people { margin: 0; padding: 8px 12px; border: 1px solid var(--hairline); border-radius: var(--radius-sm); max-height: 160px; overflow-y: auto; }
+.ts-people legend { font-size: 14px; color: var(--sapContent_LabelColor); }
+.form label.ts-check { display: flex; align-items: center; gap: 8px; margin: 4px 0; color: var(--sapTextColor); }
+.form .ts-check input { width: auto; }
+.form.ts-hours { max-width: none; }
+.ts-hours td input { width: 110px; }
+.ts-hours td input[type="date"] { width: 150px; }
+.ts-hours tr.ts-over td { background: var(--stCriticalBg); color: var(--stCriticalText); }
+.ts-hours .ts-actions button { margin-top: 0; }
+.form button.ts-secondary, .form .ts-actions button.btn-std { background: var(--sapButton_Background); border: 1px solid var(--sapButton_BorderColor); color: var(--sapButton_TextColor); }
+.form td button.btn-lite { margin: 0; background: none; color: var(--sapButton_Lite_TextColor); }
+#ts-long[hidden] { display: none; }

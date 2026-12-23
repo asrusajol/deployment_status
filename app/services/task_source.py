@@ -170,6 +170,15 @@ class OrderProjectInfo:
     project_custom_id: str | None
 
 
+@dataclass
+class TaskRef:
+    """A CRM task found by the number people use for it ("T3139")."""
+
+    id: int
+    custom_id: str
+    project_custom_id: str | None
+
+
 # Ids per `id eq … or …` filter, so a URL never grows past what a proxy accepts.
 ODATA_ID_CHUNK = 40
 
@@ -252,6 +261,8 @@ class TaskSourceProvider(Protocol):
     def list_orders(self, status: str = "active") -> OrdersFetch: ...
 
     def lookup_order_projects(self, orders: dict[int, int | None]) -> dict[int, "OrderProjectInfo"]: ...
+
+    def find_task(self, custom_id: str) -> "TaskRef | None": ...
 
     def project_id(self, custom_id: str) -> int: ...
 
@@ -476,6 +487,19 @@ class InHouseTaskSourceProvider:
                 project_custom_id=str(project["custom_id"]) if project else None,
             )
         return result
+
+    def find_task(self, custom_id: str) -> TaskRef | None:
+        """The task with this number, e.g. "T3139", and its project. None when the CRM has
+        no such task; raises when it couldn't be asked. The caller checks the number's
+        format — it goes into the filter as is."""
+        rows = self._odata_get_all(
+            "/odata/Tasks", {"$filter": f"custom_id eq '{custom_id}'", "$select": "id,custom_id,project_id"}
+        )
+        if not rows:
+            return None
+        project_id = rows[0].get("project_id")
+        project = self._odata_rows_by_id("/odata/Projects", [project_id], "id,custom_id").get(project_id) if project_id else None
+        return TaskRef(rows[0]["id"], str(rows[0]["custom_id"]), str(project["custom_id"]) if project else None)
 
     def project_id(self, custom_id: str) -> int:
         """The CRM's own id of the project with this number, e.g. "P009"."""

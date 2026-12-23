@@ -1,0 +1,43 @@
+{# Shared by the Troubleshooting pages and New Request's Troubleshooting tab. #}
+{% macro project_field(value, projects, required=False, hint="") %}
+  <div class="field">
+    <label for="ts-project">Project{% if not required %} <span class="optional">(optional)</span>{% endif %}</label>
+    <input type="text" id="ts-project" name="project" value="{{ value }}" list="ts-projects" autocomplete="off" placeholder="P009"{% if required %} required{% endif %}>
+    <datalist id="ts-projects">{% for number, customers in projects %}<option value="{{ number }}">{{ customers }}</option>{% endfor %}</datalist>
+    {% if hint %}<span class="muted">{{ hint }}</span>{% endif %}
+  </div>
+{% endmacro %}
+
+{% macro people_field(people, chosen=(), note="") %}
+  <fieldset class="ts-people">
+    <legend>Assign teammates</legend>
+    {% for person in people %}
+      <label class="ts-check"><input type="checkbox" name="assignee" value="{{ person.id }}"{% if person.id | string in chosen %} checked{% endif %}>{{ person.name }}</label>
+    {% else %}
+      <span class="muted">Nobody else to assign.</span>
+    {% endfor %}
+  </fieldset>
+  <div class="field">
+    <label for="ts-note">Note for them <span class="optional">(optional)</span></label>
+    <textarea id="ts-note" name="note" rows="2" maxlength="1000" placeholder="e.g. Logs checked, please finish">{{ note }}</textarea>
+  </div>
+{% endmacro %}
+
+{# `ts` is new_form_context() in app/services/troubleshooting.py. #}
+{% macro new_job_form(ts, submitted, cancel=True) %}
+  <form method="post" action="/troubleshooting" class="form">
+    <div class="field">
+      <label for="ts-problem">Problem</label>
+      <textarea id="ts-problem" name="problem" rows="2" required maxlength="500" placeholder="e.g. igus live: orders page returns 500">{{ submitted.problem or "" }}</textarea>
+    </div>
+    <div class="field">
+      <label for="ts-reference">Task or order <span class="optional">(optional)</span></label>
+      <input type="text" id="ts-reference" name="reference" value="{{ submitted.reference or '' }}" autocomplete="off" placeholder="T3139 or PR-03593">
+    </div>
+    {{ project_field(submitted.project or "", ts.projects, hint="Leave empty to use the task's or order's project, or " ~ ts.default_project ~ " (CRM - Internal) if there is none.") }}
+    <label class="ts-check"><input type="checkbox" name="start" value="1"{% if submitted.start %} checked{% endif %}>I'm working on it: start my timer now</label>
+    {{ people_field(ts.people, submitted.assignee, submitted.note or "") }}
+    <button type="submit">Open</button>
+    {% if cancel %}<a href="/troubleshooting" class="link-button">Cancel</a>{% endif %}
+  </form>
+{% endmacro %}
