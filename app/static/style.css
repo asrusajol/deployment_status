@@ -1084,6 +1084,7 @@ table[data-cols] thead th.drop-after { box-shadow: inset -2px 0 0 var(--sapSelec
 
 /* Nothing else in the app disables a button, so there was no disabled look; without one
    the pop-up's Start reads as clickable while it still refuses to submit. */
+.actions-inner button:disabled,
 .changes-modal-actions button:disabled {
   opacity: 0.4;
   cursor: not-allowed;
