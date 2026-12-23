@@ -1,7 +1,7 @@
 # CRM time booking on deploy — design
 
 Status: built on `feature/crm-time-booking`. Revised 2026-12-23 (endpoint changed, see below);
-the revision is pending the user's approval.
+the revision was approved by the user and built the same day.
 
 ## Revision 2026-12-23: book through `/time-visu/registered-times`
 
@@ -61,12 +61,15 @@ Constraints, the `user_email` / `machine_custom_id` and Activity rows under
   "Deployment request #44 (PR-03513, Test) from DevOps". It was sent as `EMPLOYEE_MACHINE`, so
   it has employee hours as well as machine hours.
 
-**Still open, to settle in the live check or with the CRM developer:**
+**Live check on `crm.test.local`, 2026-12-23,** through Mark Deployed with the tracker's own login:
 
-1. May the tracker's own CRM login post to this endpoint? It logs in with `ignorePermissions`;
-   the sample used a browser session.
-2. Does the CRM reject duplicates? If not, Retry after a timeout can book twice.
-3. Does the API enforce the 12 h limits, or only the page?
+- Booked and read back: 0.5 machine hours, P009, RGM, creator 59, with the comment.
+- One login served `sync-roster` and `sync-orders`; a rejected token was replaced and the
+  booking still went through.
+- **The CRM accepts exact duplicates.** A Retry after a timeout can therefore book twice when
+  the first request did arrive. The Retry button's tooltip says so.
+- **The API does not enforce the 12 h daily limit.** A 12 h booking on top of 1 h was accepted.
+- 59 of the 135 open orders have no project in the CRM; nothing is booked for those.
 
 ## Why
 

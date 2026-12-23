@@ -356,6 +356,8 @@ timeout; any non-2xx counts as failed.
   They count in the CRM's machine totals, not in "Report Hours Employee".
 - `standard_value_key_activity_type_id`: `CRM_TIME_BOOKING_ACTIVITY_TYPE_ID`; 1 is `RGM`.
 - These ids are only valid in the CRM they were synced from.
+- Verified on `crm.test.local`, 2026-12-23. The CRM accepts an exact duplicate, and its API does
+  not enforce the 12 h daily limits shown on the Time Record page.
 
 One call per distinct project behind the request, each with the full hours (Start →
 Deployed, rounded up to 0.25 h). Over `CRM_TIME_BOOKING_MAX_HOURS` (8) nothing is sent
