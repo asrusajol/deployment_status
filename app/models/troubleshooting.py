@@ -26,6 +26,8 @@ class TroubleshootingJob(Base):
 
     id: Mapped[int] = mapped_column(primary_key=True)
     problem: Mapped[str] = mapped_column(String(500))
+    # The CRM task's own description as plain text, copied when the job was opened.
+    description: Mapped[str | None] = mapped_column(Text, nullable=True)
     # What it was opened for: a CRM task ("T3139"), an order ("PR-03593"), both or neither.
     task_custom_id: Mapped[str | None] = mapped_column(String(50), nullable=True)
     order_custom_id: Mapped[str | None] = mapped_column(String(50), nullable=True)

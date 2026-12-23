@@ -498,7 +498,7 @@ settings above; there are no new ones.
 
 1. Back up the database.
 2. Build the new image, then run `alembic upgrade head` with it **before** restarting (it adds
-   four `troubleshooting_*` tables, ending at `c1d7e3a9f5b2`). Then restart.
+   four `troubleshooting_*` tables, ending at `d8f2b6c4e7a1`). Then restart.
 3. Rollback: with the new image, run `alembic downgrade e4a9c7b2d810`, **then** start the old
    one, which doesn't know the new revision. This deletes the troubleshooting records here,
    but not the entries already in the CRM.

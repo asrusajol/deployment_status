@@ -28,9 +28,14 @@ to days, stops and starts, and is often handed to a teammate halfway.
 - **Project:** chosen, else the task's or order's, else `CRM_TIME_BOOKING_DEFAULT_PROJECT`.
   When the CRM can't be asked, the timer still starts and the project must be chosen at
   Finish; it never falls back to the internal project silently.
-- **Task link:** the entry's `task_id` is set when the time goes on the task's own project
-  (checked on `crm.test.local` 2026-12-23: accepted, and shown on the task). Otherwise the
-  number is only in the comment, because the CRM accepts a mismatched pair.
+- **Task link:** the entry's `task_id` is set when the time goes on the task's own project, or
+  the task has none (both checked on `crm.test.local` 2026-12-23: accepted, and shown on the
+  task). When it goes on a different project than the task's, the number is only in the
+  comment. Whether the CRM would accept such a pair was not tested.
+- **Title and description:** typing a T or PR number loads them (`GET /troubleshooting/lookup`),
+  and the title fills an empty Problem. The description is made from the CRM's HTML
+  (`app/services/crm_text.py`), because its own plain version loses the line breaks. It is
+  copied to the job when opened, and always shown as text.
 - **Finish stops the timer when the hours page was opened,** so what was checked is booked.
 - Over `CRM_TIME_BOOKING_MAX_HOURS` on one day needs a tick to confirm.
 - No time in the future: no later day, and today never holds more hours than have passed.

@@ -130,6 +130,8 @@ class Reference:
     task_custom_id: str | None = None
     order_custom_id: str | None = None
     project_custom_id: str | None = None
+    title: str | None = None
+    description: str | None = None
     looked_up: bool = True  # False: the CRM couldn't be asked, so "no project" isn't known
 
 
@@ -141,20 +143,24 @@ def clean_project(raw: str | None) -> str | None:
     return project or None
 
 
-def _resolve_reference(db: Session, raw: str, provider_factory: ProviderFactory, now: datetime) -> Reference:
+def look_up(db: Session, raw: str, provider_factory: ProviderFactory, now: datetime) -> Reference:
+    """What a T or PR number stands for. Raises when it is malformed or doesn't exist."""
     value = raw.strip().upper()
     if not value:
         return Reference()
     if re.fullmatch(r"T\d{1,10}", value):
         try:
-            task = provider_factory().find_task(value)
+            task = provider_factory().find_task(value, with_text=True)
         except Exception:
             # The problem won't wait for the CRM: start now, choose the project at Finish.
             logger.warning("CRM task lookup failed for %s", value, exc_info=True)
             return Reference(task_custom_id=value, looked_up=False)
         if task is None:
             raise TroubleshootingError(f"The CRM has no task {value}.")
-        return Reference(task_custom_id=task.custom_id, project_custom_id=task.project_custom_id)
+        return Reference(
+            task_custom_id=task.custom_id, project_custom_id=task.project_custom_id,
+            title=task.title, description=task.description,
+        )
     if re.fullmatch(r"PR-\d{1,10}", value):
         # custom_id isn't unique across orders (see CrmOrder): prefer an open, then newer one.
         order = db.query(CrmOrder).filter_by(custom_id=value).order_by(CrmOrder.is_closed, CrmOrder.id.desc()).first()
@@ -167,9 +173,16 @@ def _resolve_reference(db: Session, raw: str, provider_factory: ProviderFactory,
             except Exception:
                 logger.warning("CRM project lookup failed for %s", value, exc_info=True)
                 looked_up = False
+        task = None
+        if order.task_custom_id and looked_up:
+            try:
+                task = provider_factory().find_task(order.task_custom_id, with_text=True)
+            except Exception:
+                logger.warning("CRM task text lookup failed for %s", value, exc_info=True)
         return Reference(
             task_custom_id=order.task_custom_id, order_custom_id=order.custom_id,
             project_custom_id=order.project_custom_id, looked_up=looked_up,
+            title=(task.title if task else None) or order.name, description=task.description if task else None,
         )
     raise TroubleshootingError(f'"{raw.strip()}" is not a task or order number. They look like T3139 or PR-03593.')
 
@@ -179,17 +192,18 @@ def create_job(
     provider_factory: ProviderFactory, settings: Settings, assignees: list[int] = (), note: str = "",
 ) -> TroubleshootingJob:
     problem = problem.strip()
-    if not problem:
-        raise TroubleshootingError("Describe the problem.")
     if len(problem) > 500:
         raise TroubleshootingError("Keep the problem under 500 characters.")
     assignees = [user_id for user_id in assignees if not (start and user_id == created_by)]
     if not start and not assignees:
         raise TroubleshootingError("Start the timer yourself, or assign someone.")
     chosen = clean_project(project)
-    ref = _resolve_reference(db, reference, provider_factory, now)
+    ref = look_up(db, reference, provider_factory, now)
+    problem = problem or (ref.title or "").strip()[:500]
+    if not problem:
+        raise TroubleshootingError("Describe the problem.")
     job = TroubleshootingJob(
-        problem=problem, created_by=created_by, created_at=now, task_custom_id=ref.task_custom_id,
+        problem=problem, description=ref.description, created_by=created_by, created_at=now, task_custom_id=ref.task_custom_id,
         order_custom_id=ref.order_custom_id,
         project_custom_id=chosen or ref.project_custom_id
         or (settings.crm_time_booking_default_project if ref.looked_up else None),
@@ -439,8 +453,8 @@ def send_hours(
             if project_id is None:
                 provider = provider_factory()
                 task = provider.find_task(task_number) if task_number else None
-                # The CRM takes any pair, so never link a task to another project's time.
-                task_id = task.id if task and task.project_custom_id == project else None
+                # Never link a task that belongs to another project than the time does.
+                task_id = task.id if task and task.project_custom_id in (None, project) else None
                 project_id = provider.project_id(project)
             payload = time_payload(
                 member.user, hours=float(row.hours), day=row.day.isoformat(),

@@ -112,6 +112,27 @@ def new_job_form(
     return _new_form(request, db, current_user, settings)
 
 
+@router.get("/troubleshooting/lookup")
+def look_up_reference(
+    reference: str = "", db: Session = Depends(get_db), current_user: User = Depends(require_deploy_team_member),
+    crm_provider_factory: Callable = Depends(get_crm_provider_factory),
+) -> dict:
+    """What the New form shows while a T or PR number is typed. Nothing is saved: opening
+    the job looks it up again."""
+    try:
+        ref = service.look_up(db, reference, crm_provider_factory, _now())
+    except TroubleshootingError as exc:
+        return {"error": str(exc)}
+    finally:
+        db.rollback()
+    if not ref.looked_up:
+        return {"error": "Couldn't reach the CRM. You can still open it: describe the problem yourself."}
+    return {
+        "reference": ", ".join(filter(None, (ref.task_custom_id, ref.order_custom_id))),
+        "title": ref.title, "description": ref.description, "project": ref.project_custom_id,
+    }
+
+
 def _new_form(request, db, current_user, settings, *, error=None, submitted=None):
     return templates.TemplateResponse(request, "troubleshooting_form.html", {
         "current_user": current_user, "error": error, "submitted": submitted or service.EMPTY_FORM,

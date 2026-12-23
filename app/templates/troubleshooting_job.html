@@ -13,6 +13,7 @@
 
   <p class="ts-problem">{{ job.problem }}</p>
   <p class="muted">{{ job.references | join(", ") or "No task or order" }} · opened by {{ job.creator.name }}</p>
+  {% if job.description %}<div class="ts-description">{{ job.description }}</div>{% endif %}
 
   <h2 class="ts-heading">People</h2>
   <ul class="ts-members">

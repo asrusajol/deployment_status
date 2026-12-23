@@ -27,7 +27,7 @@ class FakeCrm:
     def __init__(self, tasks=None, down=False, book_errors=()):
         self.tasks, self.down, self.book_errors, self.booked = tasks or {}, down, list(book_errors), []
 
-    def find_task(self, custom_id):
+    def find_task(self, custom_id, with_text=False):
         if self.down:
             raise httpx.ConnectError("refused")
         return self.tasks.get(custom_id)
@@ -335,9 +335,9 @@ def test_delete_only_before_anything_is_sent_and_never_a_teammates_time(db):
         ts.delete_job(db, shared, by_user_id=1)
 
 
-@pytest.mark.parametrize("project, task_id", [("P106", 3553), ("P007", None)])
-def test_time_is_linked_to_the_task_only_on_the_tasks_own_project(db, project, task_id):
-    crm = FakeCrm({"T3139": TaskRef(3553, "T3139", "P106")})
+@pytest.mark.parametrize("own, project, task_id", [("P106", "P106", 3553), ("P106", "P007", None), (None, "P009", 3553)])
+def test_time_is_linked_to_the_task_unless_the_task_has_another_project(db, own, project, task_id):
+    crm = FakeCrm({"T3139": TaskRef(3553, "T3139", own)})
     member = new_job(db, crm, reference="T3139").members[0]
     save(db, member, {date(2026, 12, 22): "1"}, project=project)
     send(db, member, crm)
@@ -353,3 +353,35 @@ def test_today_cannot_hold_more_hours_than_have_passed(db):
     assert member.status == "joined"
     save(db, member, {date(2026, 12, 21): "20", date(2026, 12, 22): "16.25"}, as_of=checked_at, confirm_long=True)
     assert [float(d.hours) for d in member.days] == [20, 16.25]
+
+
+# --- title and description from the CRM ------------------------------------------------------
+
+AUDIT = TaskRef(3560, "T3141", None, title="Troubleshoot", description="Audit all local systems")
+
+
+def test_an_empty_problem_takes_the_tasks_title_and_keeps_its_description(db):
+    job = new_job(db, FakeCrm({"T3141": AUDIT}), reference="T3141", problem=" ")
+    assert (job.problem, job.description) == ("Troubleshoot", "Audit all local systems")
+    typed = new_job(db, FakeCrm({"T3141": AUDIT}), reference="T3141", problem="My words")
+    assert (typed.problem, typed.description) == ("My words", "Audit all local systems")
+
+
+def test_a_problem_is_still_needed_when_there_is_no_title_to_take(db):
+    with pytest.raises(ts.TroubleshootingError, match="Describe"):
+        new_job(db, problem="")
+    with pytest.raises(ts.TroubleshootingError, match="Describe"):
+        new_job(db, FakeCrm(down=True), reference="T3141", problem="")
+
+
+def test_an_order_brings_its_tasks_text_or_its_own_name(db):
+    for id, number, task in ((5, "PR-1", "T3141"), (6, "PR-2", None)):
+        db.add(CrmOrder(id=id, custom_id=number, name="Order name", task_custom_id=task, project_custom_id="P016", project_checked_at=T0))
+    db.commit()
+    crm = FakeCrm({"T3141": AUDIT})
+    found = ts.look_up(db, "pr-1", lambda: crm, T0)
+    assert (found.title, found.description, found.project_custom_id) == ("Troubleshoot", "Audit all local systems", "P016")
+    assert ts.look_up(db, "PR-2", lambda: crm, T0).title == "Order name"
+    # The text is a convenience: the order's own project is known without the CRM.
+    down = ts.look_up(db, "PR-1", lambda: FakeCrm(down=True), T0)
+    assert (down.title, down.project_custom_id, down.looked_up) == ("Order name", "P016", True)

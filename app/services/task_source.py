@@ -18,6 +18,7 @@ from typing import Protocol
 import httpx
 
 from app.config import Settings
+from app.services.crm_text import html_to_text
 
 
 @dataclass
@@ -177,6 +178,9 @@ class TaskRef:
     id: int
     custom_id: str
     project_custom_id: str | None
+    # Only with find_task(with_text=True).
+    title: str | None = None
+    description: str | None = None
 
 
 # Ids per `id eq … or …` filter, so a URL never grows past what a proxy accepts.
@@ -262,7 +266,7 @@ class TaskSourceProvider(Protocol):
 
     def lookup_order_projects(self, orders: dict[int, int | None]) -> dict[int, "OrderProjectInfo"]: ...
 
-    def find_task(self, custom_id: str) -> "TaskRef | None": ...
+    def find_task(self, custom_id: str, with_text: bool = False) -> "TaskRef | None": ...
 
     def project_id(self, custom_id: str) -> int: ...
 
@@ -488,18 +492,21 @@ class InHouseTaskSourceProvider:
             )
         return result
 
-    def find_task(self, custom_id: str) -> TaskRef | None:
+    def find_task(self, custom_id: str, with_text: bool = False) -> TaskRef | None:
         """The task with this number, e.g. "T3139", and its project. None when the CRM has
         no such task; raises when it couldn't be asked. The caller checks the number's
-        format — it goes into the filter as is."""
-        rows = self._odata_get_all(
-            "/odata/Tasks", {"$filter": f"custom_id eq '{custom_id}'", "$select": "id,custom_id,project_id"}
-        )
+        format — it goes into the filter as is. The title and description are only fetched
+        when asked for: a description can be megabytes of pasted images."""
+        fields = "id,custom_id,project_id" + (",name,description" if with_text else "")
+        rows = self._odata_get_all("/odata/Tasks", {"$filter": f"custom_id eq '{custom_id}'", "$select": fields})
         if not rows:
             return None
         project_id = rows[0].get("project_id")
         project = self._odata_rows_by_id("/odata/Projects", [project_id], "id,custom_id").get(project_id) if project_id else None
-        return TaskRef(rows[0]["id"], str(rows[0]["custom_id"]), str(project["custom_id"]) if project else None)
+        return TaskRef(
+            rows[0]["id"], str(rows[0]["custom_id"]), str(project["custom_id"]) if project else None,
+            title=rows[0].get("name"), description=html_to_text(rows[0].get("description")),
+        )
 
     def project_id(self, custom_id: str) -> int:
         """The CRM's own id of the project with this number, e.g. "P009"."""

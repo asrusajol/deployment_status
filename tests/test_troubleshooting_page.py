@@ -20,8 +20,10 @@ class FakeCrm:
     def __init__(self):
         self.booked = []
 
-    def find_task(self, custom_id):
-        return TaskRef(3553, custom_id, "P106") if custom_id == "T3139" else None
+    def find_task(self, custom_id, with_text=False):
+        if custom_id == "T500":
+            raise RuntimeError("CRM down")
+        return TaskRef(3553, custom_id, "P106", "Fix <b>orders</b>", "Line 1\n- item") if custom_id == "T3139" else None
 
     def project_id(self, custom_id):
         return int(custom_id[1:])
@@ -218,3 +220,22 @@ def test_a_future_day_is_refused_and_the_picker_stops_at_today(page):
         "outcome": "x", "project": "P009", "then": "send",
     })
     assert response.status_code == 400 and "future" in response.text and crm.booked == []
+
+
+def test_typing_a_number_loads_its_title_and_description(page):
+    client, _, _ = page
+    look = lambda ref: client.get("/troubleshooting/lookup", params={"reference": ref})
+    assert look("t3139").json() == {
+        "reference": "T3139", "title": "Fix <b>orders</b>", "description": "Line 1\n- item", "project": "P106",
+    }
+    assert "no task T999" in look("T999").json()["error"]
+    assert "reach" in look("T500").json()["error"]
+    login_as(client, "outsider")
+    assert look("T3139").status_code == 403
+
+
+def test_the_description_is_shown_on_the_job_as_text(page):
+    client, session, _ = page
+    create(client, reference="T3139", problem="")
+    html = client.get("/troubleshooting/1").text
+    assert "Fix &lt;b&gt;orders&lt;/b&gt;" in html and "Line 1\n- item" in html

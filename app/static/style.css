@@ -2611,3 +2611,6 @@ dialog.form-dialog.is-small { width: 480px; }
 .form button.ts-secondary, .form .ts-actions button.btn-std { background: var(--sapButton_Background); border: 1px solid var(--sapButton_BorderColor); color: var(--sapButton_TextColor); }
 .form td button.btn-lite { margin: 0; background: none; color: var(--sapButton_Lite_TextColor); }
 #ts-long[hidden] { display: none; }
+.ts-found { display: flex; flex-direction: column; gap: 4px; padding: 8px 12px; border: 1px solid var(--hairline); border-radius: var(--radius-sm); font-size: 14px; color: var(--sapTextColor); }
+.ts-found[hidden] { display: none; }
+.ts-description { max-height: 180px; overflow-y: auto; white-space: pre-line; overflow-wrap: anywhere; font-size: 14px; color: var(--sapTextColor); }
