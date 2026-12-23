@@ -1,4 +1,4 @@
-{# Shared by the Troubleshooting pages and New Request's Troubleshooting tab. #}
+{# Shared by the Support pages and New Request's Support tab. #}
 {% macro project_field(value, projects, required=False, hint="") %}
   <div class="field">
     <label for="ts-project">Project{% if not required %} <span class="optional">(optional)</span>{% endif %}</label>
@@ -23,9 +23,26 @@
   </div>
 {% endmacro %}
 
+{# For people outside the deploy team: the team decides who, when and which project. #}
+{% macro request_form(submitted, cancel=True) %}
+  <form method="post" action="/support" class="form">
+    <div class="field">
+      <label for="ts-problem">What do you need?</label>
+      <textarea id="ts-problem" name="problem" rows="4" required maxlength="500" placeholder="e.g. igus test: orders page returns 500 since this morning">{{ submitted.problem or "" }}</textarea>
+    </div>
+    <div class="field">
+      <label for="ts-reference">Task or order <span class="optional">(optional)</span></label>
+      <input type="text" id="ts-reference" name="reference" value="{{ submitted.reference or '' }}" autocomplete="off" placeholder="T3139 or PR-03593">
+    </div>
+    <p class="hint">This goes to the whole DevOps team. You can follow it on the Support page.</p>
+    <button type="submit">Submit Request</button>
+    {% if cancel %}<a href="/support" class="link-button">Cancel</a>{% endif %}
+  </form>
+{% endmacro %}
+
 {# `ts` is new_form_context() in app/services/troubleshooting.py. #}
 {% macro new_job_form(ts, submitted, cancel=True) %}
-  <form method="post" action="/troubleshooting" class="form">
+  <form method="post" action="/support" class="form">
     <div class="field">
       <label for="ts-reference">Task or order <span class="optional">(optional)</span></label>
       <input type="text" id="ts-reference" name="reference" value="{{ submitted.reference or '' }}" autocomplete="off" placeholder="T3139 or PR-03593">
@@ -40,7 +57,7 @@
     <label class="ts-check"><input type="checkbox" name="start" value="1"{% if submitted.start %} checked{% endif %}>I'm working on it: start my timer now</label>
     {{ people_field(ts.people, submitted.assignee, submitted.note or "") }}
     <button type="submit">Open</button>
-    {% if cancel %}<a href="/troubleshooting" class="link-button">Cancel</a>{% endif %}
+    {% if cancel %}<a href="/support" class="link-button">Cancel</a>{% endif %}
   </form>
   <script>
     // Loads the title, description and project of the T or PR number while it is typed.
@@ -77,7 +94,7 @@
         if (!/^(T|PR-)\d+$/i.test(value)) { show(null); return; }
         found.hidden = false;
         found.textContent = "Looking up " + value.toUpperCase() + "…";
-        fetch("/troubleshooting/lookup?reference=" + encodeURIComponent(value), { credentials: "same-origin" })
+        fetch("/support/lookup?reference=" + encodeURIComponent(value), { credentials: "same-origin" })
           .then(function (response) { if (!response.ok || response.redirected) throw new Error(); return response.json(); })
           .catch(function () { return { error: "Couldn't look it up. You can still open it." }; })
           .then(function (result) { if (mine === latest) show(result); });   // a slow old answer must not win

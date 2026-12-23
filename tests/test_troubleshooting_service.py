@@ -262,7 +262,7 @@ def test_one_crm_entry_per_day_for_the_person_who_worked(db):
     assert [(p["date"], p["hours_split"], p["project_id"], p["registerable_id"], p["user_id"], p["machine_id"]) for p in crm.booked] == [
         ("2026-12-21", 2.25, 106, 106, 101, 11), ("2026-12-22", 0.75, 106, 106, 101, 11),
     ]
-    assert crm.booked[0]["comment"] == f"Troubleshooting #{member.job_id} (T3139): Orders page returns 500"
+    assert crm.booked[0]["comment"] == f"Support #{member.job_id} (T3139): Orders page returns 500"
     assert crm.booked[0]["registered_times_type"] == "MACHINE"
 
 

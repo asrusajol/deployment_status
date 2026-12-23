@@ -46,7 +46,7 @@ async def theme_middleware(request: Request, call_next):
     else:
         request.state.theme = cookie if cookie in THEMES else DEFAULT_THEME
     request.state.theme_options = list(THEMES.items())
-    # base.html shows the Troubleshooting link to this team only (the routes check it too).
+    # For base.html: only this team gets the Support badge.
     request.state.deploy_team_id = settings.task_api_deployable_machine_group_id
     response = await call_next(request)
     if requested in THEMES:

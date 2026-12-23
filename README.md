@@ -490,17 +490,17 @@ person or project. Give production its own database, filled from the production 
 The CRM login token is kept in `crm_api_session` in plain text and works for up to 12 hours,
 so treat database dumps as sensitive.
 
-### Deploying Troubleshooting (one time, per server)
+### Deploying Support (one time, per server)
 
-Counts troubleshooting time per person and books it in the CRM
+Support requests to the deploy team, with time counted per person and booked in the CRM
 (`docs/superpowers/specs/2026-12-23-troubleshooting-time-design.md`). It uses the time booking
 settings above; there are no new ones.
 
 1. Back up the database.
 2. Build the new image, then run `alembic upgrade head` with it **before** restarting (it adds
-   four `troubleshooting_*` tables, ending at `d8f2b6c4e7a1`). Then restart.
+   four `troubleshooting_*` tables, ending at `f4a1d9c3b7e6`). Then restart.
 3. Rollback: with the new image, run `alembic downgrade e4a9c7b2d810`, **then** start the old
-   one, which doesn't know the new revision. This deletes the troubleshooting records here,
+   one, which doesn't know the new revision. This deletes the support records here,
    but not the entries already in the CRM.
 
 ## Syncing shopfloor-suite's main-branch release status

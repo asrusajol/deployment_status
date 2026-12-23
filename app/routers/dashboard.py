@@ -269,7 +269,7 @@ def _request_form_context(
         # (request_form.html) filters this client-side by the selected Client + System,
         # same "embed everything, filter in JS" approach as positions above.
         "client_system_urls": db.query(ClientSystemUrl).all(),
-        # The Troubleshooting tab: only for those who can use it (its route checks too).
+        # The Support tab: the full form for the deploy team, a plain request for anyone else.
         "ts": new_form_context(db, current_user, get_settings()) if can_deploy(current_user, get_settings()) else None,
         "ts_submitted": EMPTY_FORM,
         "active_tab": active_tab,

@@ -1,4 +1,4 @@
-"""Web UI for Troubleshooting: timers, sharing a job with a teammate, and sending the
+"""Web UI for Support (called Troubleshooting in the code): requests, timers, sharing a job with a teammate, and sending the
 checked hours to the CRM. Rules live in app/services/troubleshooting.py; see
 docs/superpowers/specs/2026-12-23-troubleshooting-time-design.md.
 """
@@ -13,7 +13,7 @@ from sqlalchemy import or_
 from sqlalchemy.orm import Session, joinedload, selectinload
 
 from app import toast
-from app.auth import require_deploy_team_member
+from app.auth import can_deploy, require_deploy_team_member, require_login
 from app.config import Settings, get_settings
 from app.database import get_db
 from app.models.troubleshooting import ASSIGNED, DECLINED, FINISHED, JOINED, TroubleshootingJob, TroubleshootingMember
@@ -47,18 +47,21 @@ templates.env.filters["duration"] = _duration
 
 
 def _job_or_404(db: Session, job_id: int, user: User) -> TroubleshootingJob:
-    """The job, for the people on it, whoever opened it, and admins. Anyone else gets the
-    same 404 as for a job that doesn't exist."""
+    """The job, for the people on it, whoever opened it, and admins; a request also for the
+    whole deploy team. Anyone else gets the same 404 as for a job that doesn't exist."""
     job = db.get(TroubleshootingJob, job_id)
-    if job is None or not (user.role == UserRole.admin or job.created_by == user.id or job.member_for(user.id)):
-        raise HTTPException(status_code=404, detail="Troubleshooting job not found")
+    if job is None or not (
+        user.role == UserRole.admin or job.created_by == user.id or job.member_for(user.id)
+        or (job.is_request and can_deploy(user, get_settings()))
+    ):
+        raise HTTPException(status_code=404, detail="Support job not found")
     return job
 
 
 def _back(request: Request, message: str | None = None) -> RedirectResponse:
     if message:
         toast.toast(request, message)
-    return RedirectResponse(url="/troubleshooting", status_code=303)
+    return RedirectResponse(url="/support", status_code=303)
 
 
 def _paused_note(paused: list[int]) -> str:
@@ -72,11 +75,12 @@ def _parse_assignees(raw: list[str], assignable: list[User]) -> list[int]:
     return [int(user_id) for user_id in raw]
 
 
-@router.get("/troubleshooting")
+@router.get("/support")
 def troubleshooting_page(
     request: Request, db: Session = Depends(get_db),
-    current_user: User = Depends(require_deploy_team_member), settings: Settings = Depends(get_settings),
+    current_user: User = Depends(require_login), settings: Settings = Depends(get_settings),
 ):
+    can_work = can_deploy(current_user, settings)
     query = db.query(TroubleshootingJob).options(
         joinedload(TroubleshootingJob.creator),
         selectinload(TroubleshootingJob.members).joinedload(TroubleshootingMember.user),
@@ -88,6 +92,7 @@ def troubleshooting_page(
         query = query.filter(or_(
             TroubleshootingJob.created_by == current_user.id,
             TroubleshootingJob.members.any(TroubleshootingMember.user_id == current_user.id),
+            *([TroubleshootingJob.waiting_for_team] if can_work else []),
         ))
     jobs = query.order_by(TroubleshootingJob.id.desc()).limit(LIST_LIMIT).all()
     now = _now()
@@ -100,19 +105,21 @@ def troubleshooting_page(
     rows.sort(key=lambda row: row["job"].is_closed)
     return templates.TemplateResponse(request, "troubleshooting.html", {
         "current_user": current_user, "rows": rows, "booking_on": bool(settings.task_api_time_booking_path),
+        "can_work": can_work,
         "waiting": [row for row in rows if row["me"] and row["me"].status == ASSIGNED],
+        "requested": [row for row in rows if can_work and row["job"].waiting_for_team],
     })
 
 
-@router.get("/troubleshooting/new")
+@router.get("/support/new")
 def new_job_form(
     request: Request, db: Session = Depends(get_db),
-    current_user: User = Depends(require_deploy_team_member), settings: Settings = Depends(get_settings),
+    current_user: User = Depends(require_login), settings: Settings = Depends(get_settings),
 ):
     return _new_form(request, db, current_user, settings)
 
 
-@router.get("/troubleshooting/lookup")
+@router.get("/support/lookup")
 def look_up_reference(
     reference: str = "", db: Session = Depends(get_db), current_user: User = Depends(require_deploy_team_member),
     crm_provider_factory: Callable = Depends(get_crm_provider_factory),
@@ -136,24 +143,29 @@ def look_up_reference(
 def _new_form(request, db, current_user, settings, *, error=None, submitted=None):
     return templates.TemplateResponse(request, "troubleshooting_form.html", {
         "current_user": current_user, "error": error, "submitted": submitted or service.EMPTY_FORM,
-        "ts": service.new_form_context(db, current_user, settings),
+        "ts": service.new_form_context(db, current_user, settings) if can_deploy(current_user, settings) else None,
     }, status_code=400 if error else 200)
 
 
-@router.post("/troubleshooting")
+@router.post("/support")
 def create_job(
     request: Request, db: Session = Depends(get_db),
-    current_user: User = Depends(require_deploy_team_member), settings: Settings = Depends(get_settings),
+    current_user: User = Depends(require_login), settings: Settings = Depends(get_settings),
     crm_provider_factory: Callable = Depends(get_crm_provider_factory),
     problem: str = Form(""), reference: str = Form(""), project: str = Form(""), start: str = Form(""),
     assignee: list[str] = Form([]), note: str = Form(""),
 ):
+    is_request = not can_deploy(current_user, settings)
+    if is_request:
+        # Not on their form: who works on it, when, and what it's booked on is the team's call.
+        project, start, assignee, note = "", "", [], ""
     before = _running_job_id(db, current_user)
     try:
         assignees = _parse_assignees(assignee, service.assignable_users(db, settings))
         job = service.create_job(
             db, problem=problem, reference=reference, project=project, start=bool(start), assignees=assignees,
             note=note, created_by=current_user.id, now=_now(), provider_factory=crm_provider_factory, settings=settings,
+            is_request=is_request,
         )
     except TroubleshootingError as exc:
         db.rollback()
@@ -161,7 +173,10 @@ def create_job(
             "problem": problem, "reference": reference, "project": project, "start": bool(start),
             "assignee": assignee, "note": note,
         })
-    message = f"Troubleshooting #{job.id} " + ("started" if start else "assigned")
+    if is_request:
+        manager.notify()
+        return _back(request, f"Support request #{job.id} sent to the DevOps team")
+    message = f"Support #{job.id} " + ("started" if start else "assigned")
     if start and before:
         message += _paused_note([before])
     if job.project_custom_id is None:
@@ -183,7 +198,8 @@ def _running_job_id(db: Session, user: User) -> int | None:
 def _job_page(request, db, job, current_user, settings, *, error=None, submitted=None):
     """The job, its people, and — for someone on it — their hours to check. `as_of` is when
     these hours were counted; Finish stops the timer then, so what was checked is booked."""
-    me = job.member_for(current_user.id)
+    can_work = can_deploy(current_user, settings)
+    me = job.member_for(current_user.id) if can_work else None
     as_of = submitted["as_of"] if submitted else _now()
     days = []
     if me and me.status in (JOINED, FINISHED):
@@ -201,7 +217,7 @@ def _job_page(request, db, job, current_user, settings, *, error=None, submitted
                 "hours": typed[day] if day in typed and not locked else f"{hours:g}",
             })
     return templates.TemplateResponse(request, "troubleshooting_job.html", {
-        "current_user": current_user, "job": job, "me": me, "days": days, "as_of": as_of, "error": error,
+        "current_user": current_user, "job": job, "me": me, "can_work": can_work, "days": days, "as_of": as_of, "error": error,
         "outcome": submitted["outcome"] if submitted else (me.outcome if me else None) or "",
         "project": submitted["project"] if submitted else (me.project_custom_id if me else None) or job.project_custom_id or "",
         "max_hours": settings.crm_time_booking_max_hours, "today": booking_date(as_of, settings.crm_time_booking_timezone), "projects": service.project_suggestions(db),
@@ -216,10 +232,10 @@ def _job_page(request, db, job, current_user, settings, *, error=None, submitted
     }, status_code=400 if error else 200)
 
 
-@router.get("/troubleshooting/{job_id}")
+@router.get("/support/{job_id}")
 def job_page(
     request: Request, job_id: int, db: Session = Depends(get_db),
-    current_user: User = Depends(require_deploy_team_member), settings: Settings = Depends(get_settings),
+    current_user: User = Depends(require_login), settings: Settings = Depends(get_settings),
 ):
     return _job_page(request, db, _job_or_404(db, job_id, current_user), current_user, settings)
 
@@ -231,17 +247,33 @@ def _my_part(job: TroubleshootingJob, user: User) -> TroubleshootingMember:
     return member
 
 
-@router.post("/troubleshooting/{job_id}/join")
+@router.post("/support/{job_id}/join")
 def join_job(
     request: Request, job_id: int, db: Session = Depends(get_db), current_user: User = Depends(require_deploy_team_member),
 ):
     job = _job_or_404(db, job_id, current_user)
     paused = service.join(db, job, current_user.id, _now())
     manager.notify()
-    return _back(request, f"You're on troubleshooting #{job_id}{_paused_note(paused)}")
+    return _back(request, f"You're on support #{job_id}{_paused_note(paused)}")
 
 
-@router.post("/troubleshooting/{job_id}/decline")
+@router.post("/support/{job_id}/take")
+def take_request(
+    request: Request, job_id: int, db: Session = Depends(get_db), current_user: User = Depends(require_deploy_team_member),
+):
+    # The list may be a moment old: say what happened instead of a bare 404.
+    if db.get(TroubleshootingJob, job_id) is None:
+        return _back(request, f"Support #{job_id} was withdrawn")
+    job = _job_or_404(db, job_id, current_user)
+    try:
+        paused = service.join(db, job, current_user.id, _now(), take=True)
+    except TroubleshootingError as exc:
+        return _back(request, str(exc))
+    manager.notify()
+    return _back(request, f"You're on support #{job_id}{_paused_note(paused)}")
+
+
+@router.post("/support/{job_id}/decline")
 def decline_job(
     request: Request, job_id: int, db: Session = Depends(get_db),
     current_user: User = Depends(require_deploy_team_member), reason: str = Form(""),
@@ -252,10 +284,10 @@ def decline_job(
     except TroubleshootingError as exc:
         return _back(request, str(exc))
     manager.notify()
-    return _back(request, f"Troubleshooting #{job_id} declined")
+    return _back(request, f"Support #{job_id} declined")
 
 
-@router.post("/troubleshooting/{job_id}/pause")
+@router.post("/support/{job_id}/pause")
 def pause_job(
     request: Request, job_id: int, db: Session = Depends(get_db), current_user: User = Depends(require_deploy_team_member),
 ):
@@ -264,10 +296,10 @@ def pause_job(
         service.pause(db, _my_part(job, current_user), _now())
     except TroubleshootingError as exc:
         return _back(request, str(exc))
-    return _back(request, f"Troubleshooting #{job_id} paused")
+    return _back(request, f"Support #{job_id} paused")
 
 
-@router.post("/troubleshooting/{job_id}/resume")
+@router.post("/support/{job_id}/resume")
 def resume_job(
     request: Request, job_id: int, db: Session = Depends(get_db),
     current_user: User = Depends(require_deploy_team_member), settings: Settings = Depends(get_settings),
@@ -277,14 +309,14 @@ def resume_job(
         paused = service.start_timer(db, _my_part(job, current_user), _now(), settings)
     except TroubleshootingError as exc:
         return _back(request, str(exc))
-    return _back(request, f"Troubleshooting #{job_id} running{_paused_note(paused)}")
+    return _back(request, f"Support #{job_id} running{_paused_note(paused)}")
 
 
-@router.post("/troubleshooting/{job_id}/assign")
+@router.post("/support/{job_id}/assign")
 def assign_people(
     request: Request, job_id: int, db: Session = Depends(get_db),
     current_user: User = Depends(require_deploy_team_member), settings: Settings = Depends(get_settings),
-    assignee: list[str] = Form([]), note: str = Form(""),
+    assignee: list[str] = Form([]), note: str = Form(""), timer: str = Form("keep"),
 ):
     job = _job_or_404(db, job_id, current_user)
     try:
@@ -296,29 +328,35 @@ def assign_people(
     except TroubleshootingError as exc:
         return _job_page(request, db, job, current_user, settings, error=str(exc))
     manager.notify()
-    names = ", ".join(job.member_for(user_id).user.name for user_id in added)
-    return _back(request, f"Troubleshooting #{job_id} assigned to {names}" if names else "They are already on this job")
+    if not added:
+        return _back(request, "They are already on this job")
+    message = f"Support #{job_id} assigned to {', '.join(job.member_for(user_id).user.name for user_id in added)}"
+    me = job.member_for(current_user.id)
+    if timer == "pause" and me and me.running:
+        service.pause(db, me, _now())
+        message += " — your timer is paused"
+    return _back(request, message)
 
 
-@router.post("/troubleshooting/{job_id}/unassign/{user_id}")
+@router.post("/support/{job_id}/unassign/{user_id}")
 def unassign_person(
     request: Request, job_id: int, user_id: int, db: Session = Depends(get_db),
     current_user: User = Depends(require_deploy_team_member),
 ):
     service.unassign(db, _job_or_404(db, job_id, current_user), user_id)
     manager.notify()
-    return _back(request, f"Assignment on troubleshooting #{job_id} taken back")
+    return _back(request, f"Assignment on support #{job_id} taken back")
 
 
 def _sent_message(job_id: int, result: SendResult, booking_on: bool) -> str:
     if not booking_on:
-        return f"Troubleshooting #{job_id}: hours saved — time booking is switched off"
+        return f"Support #{job_id}: hours saved — time booking is switched off"
     if result.failed:
-        return f"Troubleshooting #{job_id}: {result.failed} day(s) not sent, open it to see why"
-    return f"Troubleshooting #{job_id}: " + (f"{result.booked} day(s) sent to the CRM" if result.booked else "nothing to send")
+        return f"Support #{job_id}: {result.failed} day(s) not sent, open it to see why"
+    return f"Support #{job_id}: " + (f"{result.booked} day(s) sent to the CRM" if result.booked else "nothing to send")
 
 
-@router.post("/troubleshooting/{job_id}/hours")
+@router.post("/support/{job_id}/hours")
 def save_hours(
     request: Request, job_id: int, db: Session = Depends(get_db),
     current_user: User = Depends(require_deploy_team_member), settings: Settings = Depends(get_settings),
@@ -352,13 +390,15 @@ def save_hours(
         return _job_page(request, db, job, current_user, settings, error=str(exc), submitted={
             "as_of": counted_at, "hours": typed, "outcome": outcome, "project": project,
         })
+    if job.is_request:
+        manager.notify()  # the requester's list shows that it's done
     if then != "send":
-        return _back(request, f"Troubleshooting #{job_id} finished — hours saved, not sent yet")
+        return _back(request, f"Support #{job_id} finished — hours saved, not sent yet")
     result = service.send_hours(db, me, provider_factory=crm_provider_factory, settings=settings)
     return _back(request, _sent_message(job_id, result, bool(settings.task_api_time_booking_path)))
 
 
-@router.post("/troubleshooting/{job_id}/send")
+@router.post("/support/{job_id}/send")
 def send_saved_hours(
     request: Request, job_id: int, db: Session = Depends(get_db),
     current_user: User = Depends(require_deploy_team_member), settings: Settings = Depends(get_settings),
@@ -373,9 +413,9 @@ def send_saved_hours(
     return _back(request, _sent_message(job_id, result, bool(settings.task_api_time_booking_path)))
 
 
-@router.post("/troubleshooting/{job_id}/delete")
+@router.post("/support/{job_id}/delete")
 def delete_job(
-    request: Request, job_id: int, db: Session = Depends(get_db), current_user: User = Depends(require_deploy_team_member),
+    request: Request, job_id: int, db: Session = Depends(get_db), current_user: User = Depends(require_login),
 ):
     job = _job_or_404(db, job_id, current_user)
     if current_user.role != UserRole.admin and job.created_by != current_user.id:
@@ -385,4 +425,4 @@ def delete_job(
     except TroubleshootingError as exc:
         return _back(request, str(exc))
     manager.notify()
-    return _back(request, f"Troubleshooting #{job_id} deleted")
+    return _back(request, f"Support #{job_id} deleted")

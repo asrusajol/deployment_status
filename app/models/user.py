@@ -84,9 +84,14 @@ class User(Base):
     )
 
     @property
-    def troubleshooting_requests(self) -> int:
-        """Jobs a teammate asked this person to join, for the menu badge (base.html, which
-        every router renders — hence here rather than in each page's context)."""
-        from app.models.troubleshooting import ASSIGNED, TroubleshootingMember
+    def support_waiting(self) -> int:
+        """Support jobs waiting for this deploy-team member: assigned to them, or requested
+        and not taken by anyone. For the menu badge (base.html, which every router renders —
+        hence here rather than in each page's context)."""
+        from app.models.troubleshooting import ASSIGNED, TroubleshootingJob, TroubleshootingMember
 
-        return object_session(self).query(TroubleshootingMember).filter_by(user_id=self.id, status=ASSIGNED).count()
+        db = object_session(self)
+        return (
+            db.query(TroubleshootingMember).filter_by(user_id=self.id, status=ASSIGNED).count()
+            + db.query(TroubleshootingJob).filter(TroubleshootingJob.waiting_for_team).count()
+        )

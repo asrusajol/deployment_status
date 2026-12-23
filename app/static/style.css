@@ -2578,7 +2578,7 @@ dialog.form-dialog.is-small { width: 480px; }
    Clients page's closing note) it pulled the text up into the last row. */
 .table-scroll + .subtitle { margin-top: 12px; }
 
-/* --- Troubleshooting ---------------------------------------------------------- */
+/* --- Support (ts-) ---------------------------------------------------------- */
 .nav-badge { min-width: 18px; padding: 0 5px; border-radius: 9px; background: var(--sapButton_Emphasized_Background); color: var(--sapButton_Emphasized_TextColor); font-size: 12px; font-weight: 700; line-height: 18px; text-align: center; }
 .nav-collapsed .nav-badge { position: absolute; margin: -16px 0 0 22px; }
 .ts-table td a { color: var(--sapBrandColor); }

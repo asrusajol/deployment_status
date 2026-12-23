@@ -1,6 +1,7 @@
 from datetime import date, datetime
 
-from sqlalchemy import Date, DateTime, ForeignKey, Numeric, String, Text, UniqueConstraint
+from sqlalchemy import Boolean, Date, DateTime, ForeignKey, Numeric, String, Text, UniqueConstraint, and_
+from sqlalchemy.ext.hybrid import hybrid_property
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.database import Base
@@ -18,7 +19,8 @@ FAILED = "failed"
 
 
 class TroubleshootingJob(Base):
-    """One problem being worked on, by one or more people. Not a DeploymentRequest: nothing
+    """One Support job: a problem being worked on, by one or more people. (The module was
+    renamed from Troubleshooting before it went live; code and tables kept that name.) Not a DeploymentRequest: nothing
     is approved or deployed, and it can be paused, run over days and be shared
     (docs/superpowers/specs/2026-12-23-troubleshooting-time-design.md)."""
 
@@ -34,6 +36,8 @@ class TroubleshootingJob(Base):
     # NULL when the CRM couldn't be asked: Finish then makes the person choose, rather than
     # quietly booking a client's time on the internal project.
     project_custom_id: Mapped[str | None] = mapped_column(String(50), nullable=True)
+    # Asked for by someone outside the deploy team, so it starts with nobody on it.
+    is_request: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")
     created_by: Mapped[int] = mapped_column(ForeignKey("users.id"))
     created_at: Mapped[datetime] = mapped_column(DateTime)
 
@@ -47,6 +51,16 @@ class TroubleshootingJob(Base):
         """Everyone who joined has finished, and nobody is still being waited for."""
         statuses = {member.status for member in self.members}
         return FINISHED in statuses and not statuses & {ASSIGNED, JOINED}
+
+    @hybrid_property
+    def waiting_for_team(self) -> bool:
+        """A request nobody has: not taken or assigned yet, or everyone asked declined."""
+        return self.is_request and all(member.status == DECLINED for member in self.members)
+
+    @waiting_for_team.inplace.expression
+    @classmethod
+    def _waiting_for_team(cls):
+        return and_(cls.is_request, ~cls.members.any(TroubleshootingMember.status != DECLINED))
 
     @property
     def references(self) -> list[str]:

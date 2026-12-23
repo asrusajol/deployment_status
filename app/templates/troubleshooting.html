@@ -1,9 +1,9 @@
 {# app/templates/troubleshooting.html — the list, and what teammates asked of you #}
 {% extends "base.html" %}
 {% from "_icons.html" import icon %}
-{% block title %}Troubleshooting — Deployment Tracker{% endblock %}
+{% block title %}Support — Deployment Tracker{% endblock %}
 {% macro post(row, action, label, kind="btn-std") -%}
-  <form method="post" action="/troubleshooting/{{ row.job.id }}/{{ action }}" class="inline-form"><button type="submit" class="btn {{ kind }}">{{ label }}</button></form>
+  <form method="post" action="/support/{{ row.job.id }}/{{ action }}" class="inline-form"><button type="submit" class="btn {{ kind }}">{{ label }}</button></form>
 {%- endmacro %}
 {% macro status_tag(job, me) -%}
   {%- if me and me.status == "joined" and me.running %}<span class="st-tag st-neutral">{{ icon("progress") }}Running</span>
@@ -13,10 +13,29 @@
   {%- elif me and me.booked_days %}<span class="st-tag st-positive">{{ icon("deployed") }}Sent to CRM</span>
   {%- elif me and me.status == "finished" %}<span class="st-tag st-positive">{{ icon("deployed") }}Finished</span>
   {%- elif job.is_closed %}<span class="st-tag st-positive">{{ icon("deployed") }}Closed</span>
-  {%- else %}<span class="st-tag st-neutral">{{ icon("progress") }}Open</span>
+  {%- elif job.waiting_for_team %}<span class="st-tag st-critical">{{ icon("pending") }}Waiting for DevOps</span>
+  {%- else %}<span class="st-tag st-neutral">{{ icon("progress") }}With DevOps</span>
   {%- endif %}
 {%- endmacro %}
 {% block content %}
+  {% if requested %}
+  <section class="card">
+    <div class="toolbar"><h2 class="toolbar-title">New requests ({{ requested | length }})</h2></div>
+    {% for row in requested %}
+    <div class="ts-waiting">
+      <div class="ts-waiting-text">
+        <strong>#{{ row.job.id }} {{ row.job.problem }}</strong>
+        <span class="muted">{{ row.job.references | join(", ") }}{{ " · " if row.job.references }}from {{ row.job.creator.name }}</span>
+      </div>
+      <div class="ts-actions">
+        {{ post(row, "take", "Take it", "btn-emph") }}
+        <a href="/support/{{ row.job.id }}" class="btn btn-std" data-dialog="wide">View</a>
+      </div>
+    </div>
+    {% endfor %}
+  </section>
+  {% endif %}
+
   {% if waiting %}
   <section class="card">
     <div class="toolbar"><h2 class="toolbar-title">Assigned to you ({{ waiting | length }})</h2></div>
@@ -29,10 +48,10 @@
       </div>
       <div class="ts-actions">
         {{ post(row, "join", "Join", "btn-emph") }}
-        <a href="/troubleshooting/{{ row.job.id }}" class="btn btn-std" data-dialog="wide">View</a>
+        <a href="/support/{{ row.job.id }}" class="btn btn-std" data-dialog="wide">View</a>
         <details class="ts-more">
           <summary class="btn btn-lite">Can't take it</summary>
-          <form method="post" action="/troubleshooting/{{ row.job.id }}/decline" class="inline-form">
+          <form method="post" action="/support/{{ row.job.id }}/decline" class="inline-form">
             <input type="text" name="reason" required maxlength="300" placeholder="Reason" aria-label="Reason">
             <button type="submit" class="btn btn-std">Decline</button>
           </form>
@@ -43,40 +62,40 @@
   </section>
   {% endif %}
 
-  {% set listed = rows | rejectattr("me.status", "equalto", "assigned") | list %}
+  {% set listed = rows | rejectattr("me.status", "equalto", "assigned") | reject("in", requested) | list %}
   <section class="card">
     <div class="toolbar">
-      <h1 class="toolbar-title">Troubleshooting ({{ listed | length }})</h1>
+      <h1 class="toolbar-title">Support ({{ listed | length }})</h1>
       <div class="toolbar-buttons">
-        {% if not booking_on %}<span class="toolbar-note">CRM time booking is switched off</span>{% endif %}
-        <a href="/troubleshooting/new" class="btn btn-emph" data-dialog="medium">New Troubleshooting</a>
+        {% if can_work and not booking_on %}<span class="toolbar-note">CRM time booking is switched off</span>{% endif %}
+        <a href="/support/new" class="btn btn-emph" data-dialog="medium">New Support Request</a>
       </div>
     </div>
     {% if listed %}
     <div class="table-scroll">
       <table class="status-table ts-table" id="ts-table">
-        <thead><tr><th>#</th><th>Task / Order</th><th>Problem</th><th>Project</th><th>People</th><th>My time</th><th>Status</th><th>Action</th></tr></thead>
+        <thead><tr><th>#</th><th>Task / Order</th><th>Problem</th>{% if can_work %}<th>Project</th>{% endif %}<th>People</th>{% if can_work %}<th>My time</th>{% endif %}<th>Status</th><th>Action</th></tr></thead>
         <tbody>
         {% for row in listed %}
           {% set job, me = row.job, row.me %}
           <tr>
             <td>{{ job.id }}</td>
             <td>{{ job.references | join(", ") or "—" }}</td>
-            <td><a href="/troubleshooting/{{ job.id }}" data-dialog="wide">{{ job.problem }}</a></td>
-            <td>{{ (me.project_custom_id if me else none) or job.project_custom_id or "Choose at Finish" }}</td>
-            <td>{% for m in job.members %}{{ m.user.name }}{% if m.status == "assigned" %} <span class="muted">(asked)</span>{% elif m.status == "declined" %} <span class="muted">(declined)</span>{% endif %}{{ ", " if not loop.last }}{% endfor %}</td>
-            <td class="ts-time">{% if me and me.status == "finished" and me.days %}{{ "%g" | format(me.days | sum(attribute="hours") | float) }} h{% elif me and me.sessions %}<span data-seconds="{{ row.seconds }}"{% if me.running %} data-running{% endif %}>{{ row.seconds | duration }}</span>{% else %}—{% endif %}</td>
+            <td><a href="/support/{{ job.id }}" data-dialog="wide">{{ job.problem }}</a></td>
+            {% if can_work %}<td>{{ (me.project_custom_id if me else none) or job.project_custom_id or "Choose at Finish" }}</td>{% endif %}
+            <td>{% for m in job.members %}{{ m.user.name }}{% if m.status == "assigned" %} <span class="muted">(asked)</span>{% elif m.status == "declined" %} <span class="muted">(declined)</span>{% endif %}{{ ", " if not loop.last }}{% else %}—{% endfor %}</td>
+            {% if can_work %}<td class="ts-time">{% if me and me.status == "finished" and me.days %}{{ "%g" | format(me.days | sum(attribute="hours") | float) }} h{% elif me and me.sessions %}<span data-seconds="{{ row.seconds }}"{% if me.running %} data-running{% endif %}>{{ row.seconds | duration }}</span>{% else %}—{% endif %}</td>{% endif %}
             <td>{{ status_tag(job, me) }}</td>
             <td>
               <div class="ts-actions">
-              {% if me and me.status == "joined" %}
+              {% if can_work and me and me.status == "joined" %}
                 {{ post(row, "pause", "Pause") if me.running else post(row, "resume", "Resume") }}
-                <a href="/troubleshooting/{{ job.id }}" class="btn btn-emph" data-dialog="wide">Finish</a>
-              {% elif me and me.status == "finished" and me.unsent_days %}
+                <a href="/support/{{ job.id }}" class="btn btn-emph" data-dialog="wide">Finish</a>
+              {% elif can_work and me and me.status == "finished" and me.unsent_days %}
                 {% if booking_on %}{{ post(row, "send", "Retry" if me.unsent_days | selectattr("status", "equalto", "failed") | list else "Send", "btn-emph") }}{% endif %}
-                <a href="/troubleshooting/{{ job.id }}" class="btn btn-std" data-dialog="wide">Check hours</a>
+                <a href="/support/{{ job.id }}" class="btn btn-std" data-dialog="wide">Check hours</a>
               {% else %}
-                <a href="/troubleshooting/{{ job.id }}" class="btn btn-std" data-dialog="wide">View</a>
+                <a href="/support/{{ job.id }}" class="btn btn-std" data-dialog="wide">View</a>
               {% endif %}
               </div>
             </td>
@@ -86,7 +105,7 @@
       </table>
     </div>
     {% else %}
-      <p class="empty-note">No troubleshooting yet. Start one when a problem comes in, and the time is counted for you.</p>
+      <p class="empty-note">{{ "Nothing here yet. Open one when a problem comes in, and the time is counted for you." if can_work else "No support requests yet. Ask the DevOps team with New Support Request." }}</p>
     {% endif %}
   </section>
 
@@ -105,14 +124,14 @@
       var sending = false;
       document.addEventListener("submit", function (event) {
         if (event.defaultPrevented || event.target.closest("dialog")) return;
-        if (!/^\/troubleshooting\//.test(event.target.getAttribute("action") || "")) return;
+        if (!/^\/support\//.test(event.target.getAttribute("action") || "")) return;
         if (sending) { event.preventDefault(); return; }
         sending = true;
         event.target.querySelector("button[type=submit]").disabled = true;
       });
       window.addEventListener("pageshow", function (event) { if (event.persisted) window.location.reload(); });
 
-      // A teammate's assignment shows up without a reload (same ping as the Request page),
+      // A new request or a teammate's assignment shows up without a reload (same ping as the Request page),
       // but never under a form someone is filling in.
       function refresh() {
         var typing = document.activeElement && document.activeElement.matches("input, textarea, select");

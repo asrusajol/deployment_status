@@ -2,45 +2,49 @@
 {% extends "base_dialog.html" if request.query_params.get("dialog") == "1" else "base.html" %}
 {% from "_icons.html" import icon %}
 {% from "_troubleshooting_fields.html" import project_field, people_field %}
-{% block title %}Troubleshooting #{{ job.id }} — Deployment Tracker{% endblock %}
+{% block title %}Support #{{ job.id }} — Deployment Tracker{% endblock %}
 {% set mine = me and me.status in ("joined", "finished") %}
 {% set all_sent = mine and me.booked_days and not me.unsent_days %}
 {% block content %}
   <section class="card page-card">
-  <div class="toolbar"><div class="toolbar-lead"><h1 class="toolbar-title">Troubleshooting #{{ job.id }}</h1></div></div>
+  <div class="toolbar"><div class="toolbar-lead"><h1 class="toolbar-title">Support #{{ job.id }}</h1></div></div>
   <div class="card-body">
   {% if error %}<p class="error" role="alert">{{ error }}</p>{% endif %}
 
   <p class="ts-problem">{{ job.problem }}</p>
   <p class="muted">{{ job.references | join(", ") or "No task or order" }} · opened by {{ job.creator.name }}</p>
-  {% if job.description %}<div class="ts-description">{{ job.description }}</div>{% endif %}
+  {# Read with our CRM login, which may see more than the requester does. #}
+  {% if can_work and job.description %}<div class="ts-description">{{ job.description }}</div>{% endif %}
 
   <h2 class="ts-heading">People</h2>
+  {% if job.waiting_for_team %}<p class="muted">Waiting for someone on the DevOps team to take it.</p>{% endif %}
   <ul class="ts-members">
-    {% for m in job.members %}
+    {% for m in job.members if can_work or m.status != "declined" %}
     <li>
       <strong>{{ m.user.name }}</strong>
       <span class="muted">
         {%- if m.status == "assigned" %}asked{{ " by " ~ m.assigner.name if m.assigner }}, not joined yet
         {%- elif m.status == "declined" %}can't take it: {{ m.decline_reason }}
-        {%- elif m.running %}working on it, {{ worked[m.id] | duration }}
-        {%- elif m.status == "joined" %}paused, {{ worked[m.id] | duration }}
+        {%- elif m.running %}working on it{% if can_work %}, {{ worked[m.id] | duration }}{% endif %}
+        {%- elif m.status == "joined" %}paused{% if can_work %}, {{ worked[m.id] | duration }}{% endif %}
         {%- else %}finished{% endif -%}
       </span>
-      {% if m.status == "assigned" %}
-        <form method="post" action="/troubleshooting/{{ job.id }}/unassign/{{ m.user_id }}" class="inline-form"><button type="submit" class="btn btn-lite">Take back</button></form>
+      {% if can_work and m.status == "assigned" %}
+        <form method="post" action="/support/{{ job.id }}/unassign/{{ m.user_id }}" class="inline-form"><button type="submit" class="btn btn-lite">Take back</button></form>
       {% endif %}
-      {% if m.assign_note %}<p class="ts-note">Asked: {{ m.assign_note }}</p>{% endif %}
+      {% if can_work and m.assign_note %}<p class="ts-note">Asked: {{ m.assign_note }}</p>{% endif %}
       {% if m.outcome %}<p class="ts-note">Result: {{ m.outcome }}</p>{% endif %}
     </li>
     {% endfor %}
   </ul>
 
-  {% if not mine %}
-    <form method="post" action="/troubleshooting/{{ job.id }}/join" class="inline-form"><button type="submit" class="btn btn-emph">Join and start my timer</button></form>
+  {% if not can_work %}
+  {% elif not mine %}
+    {% set taking = job.waiting_for_team %}
+    <form method="post" action="/support/{{ job.id }}/{{ 'take' if taking else 'join' }}" class="inline-form"><button type="submit" class="btn btn-emph">{{ "Take it" if taking else "Join" }} and start my timer</button></form>
   {% else %}
   <h2 class="ts-heading">{{ "My hours" if me.status == "finished" else "Finish: check my hours" }}</h2>
-  <form method="post" action="/troubleshooting/{{ job.id }}/hours" class="form ts-hours" data-max-hours="{{ max_hours }}">
+  <form method="post" action="/support/{{ job.id }}/hours" class="form ts-hours" data-max-hours="{{ max_hours }}">
     <input type="hidden" name="as_of" value="{{ as_of.isoformat() }}">
     <table class="status-table" id="ts-days">
       <thead><tr><th>Day</th><th>Counted</th><th>Hours to book</th><th>CRM</th></tr></thead>
@@ -72,15 +76,16 @@
     <div class="field">
       <label for="ts-outcome">What was it?</label>
       <textarea id="ts-outcome" name="outcome" rows="2" required maxlength="1000" placeholder="e.g. Disk full, logs rotated">{{ outcome }}</textarea>
+      {% if job.is_request %}<span class="muted">{{ job.creator.name }} can read this answer.</span>{% endif %}
     </div>
     <div class="ts-actions">
       {% if booking_on %}<button type="submit" name="then" value="send">{{ "Send to CRM" if me.status == "finished" else "Finish and send to CRM" }}</button>{% endif %}
       <button type="submit" name="then" value="save" class="ts-secondary">{{ "Save" if me.status == "finished" else "Finish, send later" }}</button>
-      <a href="/troubleshooting" class="link-button">Cancel</a>
+      <a href="/support" class="link-button">Cancel</a>
     </div>
   </form>
   {% if me.status == "finished" and not me.booked_days %}
-    <form method="post" action="/troubleshooting/{{ job.id }}/resume" class="inline-form"><button type="submit" class="btn btn-std">Not finished after all: resume</button></form>
+    <form method="post" action="/support/{{ job.id }}/resume" class="inline-form"><button type="submit" class="btn btn-std">Not finished after all: resume</button></form>
   {% endif %}
   <script>
     (function () {
@@ -113,19 +118,29 @@
   </script>
   {% endif %}
 
+  {% if can_work %}
   <details class="ts-more">
     <summary class="btn btn-std">Assign teammates</summary>
-    <form method="post" action="/troubleshooting/{{ job.id }}/assign" class="form">
+    <form method="post" action="/support/{{ job.id }}/assign" class="form">
       {{ people_field(people) }}
+      {% if me and me.running %}
+      <fieldset class="ts-people">
+        <legend>My timer</legend>
+        <label class="ts-check"><input type="radio" name="timer" value="pause" checked>Hand over: pause my timer now</label>
+        <label class="ts-check"><input type="radio" name="timer" value="keep">Work together: keep my timer running</label>
+      </fieldset>
+      {% endif %}
       <button type="submit">Assign</button>
     </form>
   </details>
-  {% if current_user.id == job.created_by or current_user.role.value == "admin" %}
+  {% endif %}
+  {% set withdraw = not can_work %}
+  {% if (current_user.id == job.created_by or current_user.role.value == "admin") and not (withdraw and job.members | selectattr("sessions") | list) %}
   <details class="ts-more">
-    <summary class="btn btn-lite">Delete</summary>
-    <form method="post" action="/troubleshooting/{{ job.id }}/delete" class="inline-form">
-      <span>This removes the job and its counted time.</span>
-      <button type="submit" class="btn btn-std">Delete it</button>
+    <summary class="btn btn-lite">{{ "Withdraw" if withdraw else "Delete" }}</summary>
+    <form method="post" action="/support/{{ job.id }}/delete" class="inline-form">
+      <span>{{ "This removes your request." if withdraw else "This removes the job and its counted time." }}</span>
+      <button type="submit" class="btn btn-std">{{ "Withdraw it" if withdraw else "Delete it" }}</button>
     </form>
   </details>
   {% endif %}

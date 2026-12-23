@@ -1,4 +1,4 @@
-"""Troubleshooting jobs: timers, sharing a job, and booking the checked hours in the CRM
+"""Support jobs (called Troubleshooting in the code): timers, sharing a job, and booking the checked hours in the CRM
 (docs/superpowers/specs/2026-12-23-troubleshooting-time-design.md)."""
 
 import logging
@@ -190,20 +190,25 @@ def look_up(db: Session, raw: str, provider_factory: ProviderFactory, now: datet
 def create_job(
     db: Session, *, problem: str, reference: str, project: str, created_by: int, start: bool, now: datetime,
     provider_factory: ProviderFactory, settings: Settings, assignees: list[int] = (), note: str = "",
+    is_request: bool = False,
 ) -> TroubleshootingJob:
+    """`is_request`: asked for by someone outside the team, who neither works on it nor assigns."""
     problem = problem.strip()
     if len(problem) > 500:
         raise TroubleshootingError("Keep the problem under 500 characters.")
     assignees = [user_id for user_id in assignees if not (start and user_id == created_by)]
-    if not start and not assignees:
+    if not (start or assignees or is_request):
         raise TroubleshootingError("Start the timer yourself, or assign someone.")
     chosen = clean_project(project)
     ref = look_up(db, reference, provider_factory, now)
-    problem = problem or (ref.title or "").strip()[:500]
+    # Our CRM login may read tasks the requester can't, so don't hand them the task's title.
+    if not is_request:
+        problem = problem or (ref.title or "").strip()[:500]
     if not problem:
         raise TroubleshootingError("Describe the problem.")
     job = TroubleshootingJob(
-        problem=problem, description=ref.description, created_by=created_by, created_at=now, task_custom_id=ref.task_custom_id,
+        problem=problem, description=ref.description, created_by=created_by, created_at=now, is_request=is_request,
+        task_custom_id=ref.task_custom_id,
         order_custom_id=ref.order_custom_id,
         project_custom_id=chosen or ref.project_custom_id
         or (settings.crm_time_booking_default_project if ref.looked_up else None),
@@ -295,8 +300,13 @@ def unassign(db: Session, job: TroubleshootingJob, user_id: int) -> None:
     db.commit()
 
 
-def join(db: Session, job: TroubleshootingJob, user_id: int, now: datetime) -> list[int]:
+def join(db: Session, job: TroubleshootingJob, user_id: int, now: datetime, *, take: bool = False) -> list[int]:
+    """Start working on it. `take`: only if nobody has it, so two people don't both start."""
     _lock_job(db, job)
+    others = [m.user.name for m in job.members if m.status != DECLINED and m.user_id != user_id]
+    if take and others:
+        db.rollback()
+        raise TroubleshootingError(f"{', '.join(others)} already took this request.")
     member = job.member_for(user_id)
     if member is None:
         member = TroubleshootingMember(user_id=user_id)
@@ -413,7 +423,7 @@ class SendResult:
 
 def booking_comment(job: TroubleshootingJob) -> str:
     refs = f" ({', '.join(job.references)})" if job.references else ""
-    return f"Troubleshooting #{job.id}{refs}: {job.problem[:200]}"
+    return f"Support #{job.id}{refs}: {job.problem[:200]}"
 
 
 def _failure(exc: Exception, sending: bool) -> str:
