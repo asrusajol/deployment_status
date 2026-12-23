@@ -143,7 +143,13 @@ def book_request_time(
             crm_id_by_project[order.project_custom_id] = order.project_crm_id
             order_ids_by_project.setdefault(order.project_custom_id, []).append(order.custom_id)
 
-    existing = {row.project_custom_id: row for row in deployment_request.crm_time_bookings}
+    # Two overlapping clicks (Retry, Book anyway, Deployed) must not both send: the CRM accepts
+    # exact duplicates. The second waits here until the first commits, then reads its result.
+    db.query(DeploymentRequest.id).filter_by(id=deployment_request.id).with_for_update().one()
+    existing = {
+        row.project_custom_id: row
+        for row in db.query(CrmTimeBooking).filter_by(request_id=deployment_request.id).populate_existing()
+    }
     if not order_ids_by_project and not lookup_error and not existing:
         return None
 

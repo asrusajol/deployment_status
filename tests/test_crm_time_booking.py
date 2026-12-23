@@ -364,3 +364,21 @@ def test_an_order_checked_before_its_task_had_a_project_is_rechecked_at_deploy(d
 
     assert crm.lookups == [{1: 4523}]
     assert [p["project_id"] for p in crm.booked] == [9]
+
+
+def test_retry_does_not_resend_what_another_click_booked_meanwhile(db):
+    # Two people click Retry: the second has already read "failed" when the first one's
+    # booking lands. The CRM accepts exact duplicates, so it would not catch this.
+    request = _seed(db)
+    book_request_time(
+        db, request, booked_for_id=3, provider_factory=lambda: FakeCrm(book_errors=[httpx.ReadTimeout("slow")]), settings=ON
+    )
+    assert request.crm_time_bookings[0].status == "failed"
+    with sessionmaker(bind=db.get_bind())() as other_click:
+        other_click.query(CrmTimeBooking).update({"status": "booked"})
+        other_click.commit()
+    crm = FakeCrm()
+
+    retry_request_time(db, request, provider_factory=lambda: crm, settings=ON)
+
+    assert crm.booked == []

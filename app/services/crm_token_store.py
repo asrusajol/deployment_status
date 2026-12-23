@@ -1,16 +1,19 @@
 """Keeps the CRM login token between runs, so imports and time bookings don't each log in
 (docs/superpowers/specs/2026-12-13-crm-time-booking-design.md)."""
 
+import logging
 from datetime import datetime, timezone
 from typing import Callable
 
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
 from app.config import Settings
 from app.database import SessionLocal
 from app.models.crm_api_session import CrmApiSession
 from app.services.task_source import InHouseTaskSourceProvider
+
+logger = logging.getLogger(__name__)
 
 
 class CrmTokenStore:
@@ -32,18 +35,19 @@ class CrmTokenStore:
             return row.token, row.crm_user_id
 
     def save(self, token: str, crm_user_id: int | None) -> None:
-        with self._session_factory() as db:
-            db.merge(
-                CrmApiSession(
-                    id=1, base_url=self._base_url, username=self._username, token=token,
-                    crm_user_id=crm_user_id, obtained_at=datetime.now(timezone.utc),
+        try:
+            with self._session_factory() as db:
+                db.merge(
+                    CrmApiSession(
+                        id=1, base_url=self._base_url, username=self._username, token=token,
+                        crm_user_id=crm_user_id, obtained_at=datetime.now(timezone.utc),
+                    )
                 )
-            )
-            try:
                 db.commit()
-            except IntegrityError:
-                # Another process saved the very first token at the same moment; either works.
-                db.rollback()
+        except SQLAlchemyError as exc:
+            # Only a cache: the caller still has the token. Log the type alone — the message
+            # contains the token, and used to end up in the booking's error.
+            logger.warning("Could not save the CRM login token: %s", type(exc).__name__)
 
 
 def crm_provider(settings: Settings) -> InHouseTaskSourceProvider:

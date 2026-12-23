@@ -1,7 +1,7 @@
 """The saved CRM login token shared by the web app and the cron jobs."""
 
 import pytest
-from sqlalchemy import create_engine
+from sqlalchemy import create_engine, text
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
@@ -48,3 +48,15 @@ def test_a_saved_token_for_another_crm_or_account_is_ignored(factory, other):
     CrmTokenStore(_settings(), factory).save("tok-1", 59)
 
     assert CrmTokenStore(_settings(**other), factory).load() is None
+
+
+def test_a_token_that_cannot_be_saved_neither_fails_the_call_nor_leaks(factory, caplog):
+    # SQLAlchemy puts the statement's parameters, so the token, in its error text; that text
+    # reached the booking's error, which everyone who sees the request can read.
+    with factory() as db:
+        db.execute(text("PRAGMA query_only = ON"))
+
+    CrmTokenStore(_settings(), factory).save("tok-secret", 59)
+
+    assert "OperationalError" in caplog.text
+    assert "tok-secret" not in caplog.text
