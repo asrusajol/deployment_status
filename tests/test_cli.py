@@ -28,7 +28,7 @@ def cli(monkeypatch):
 
     monkeypatch.setattr(app.cli, "sync_crm_orders", fake_sync_crm_orders)
     monkeypatch.setattr(app.cli, "sync_deployable_tasks", fake_sync_deployable_tasks)
-    monkeypatch.setattr(app.cli, "InHouseTaskSourceProvider", lambda settings: object())
+    monkeypatch.setattr(app.cli, "crm_provider", lambda settings: object())
     monkeypatch.setattr(app.cli, "SessionLocal", _Session)
 
     def run(*argv):
@@ -73,7 +73,7 @@ def test_backfill_cli_exits_nonzero_when_incomplete(monkeypatch, capsys):
         "backfill_crm_orders",
         lambda db, provider: BackfillResult(orders_imported=0, requests_updated=0, skipped_request_ids=[], complete=False),
     )
-    monkeypatch.setattr(app.cli, "InHouseTaskSourceProvider", lambda settings: object())
+    monkeypatch.setattr(app.cli, "crm_provider", lambda settings: object())
     monkeypatch.setattr(app.cli, "SessionLocal", _Session)
     monkeypatch.setattr(sys, "argv", ["app.cli", "backfill-crm-orders"])
 
@@ -92,10 +92,23 @@ def test_backfill_cli_prints_summary(monkeypatch, capsys):
         "backfill_crm_orders",
         lambda db, provider: BackfillResult(orders_imported=24, requests_updated=47, skipped_request_ids=[65], complete=True),
     )
-    monkeypatch.setattr(app.cli, "InHouseTaskSourceProvider", lambda settings: object())
+    monkeypatch.setattr(app.cli, "crm_provider", lambda settings: object())
     monkeypatch.setattr(app.cli, "SessionLocal", _Session)
     monkeypatch.setattr(sys, "argv", ["app.cli", "backfill-crm-orders"])
 
     app.cli.main()
 
     assert capsys.readouterr().out.strip() == "Backfill: 24 orders imported, 47 requests updated, skipped: 65"
+
+
+def test_sync_orders_warns_and_exits_nonzero_when_the_project_lookup_failed(cli, capsys):
+    run, _, state = cli
+    state["result"] = CrmOrderSyncResult(
+        created=0, updated=103, closed=0, total_reported=103, complete=True, project_lookup_error="ConnectError: down"
+    )
+    with pytest.raises(SystemExit) as excinfo:
+        run("sync-orders")
+    assert excinfo.value.code == 1
+    out = capsys.readouterr().out
+    assert "complete: yes" in out
+    assert "Task/project lookup failed: ConnectError: down" in out

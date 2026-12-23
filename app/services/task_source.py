@@ -34,6 +34,7 @@ class UserInfo:
     name: str
     machine_group_id: int | None = None
     email: str | None = None  # not in the Machines feed yet — see app/models/user.py
+    crm_machine_id: int | None = None  # Machines.id
 
 
 @dataclass
@@ -63,6 +64,7 @@ class UserContactInfo:
     name: str
     email: str | None = None
     username: str | None = None
+    crm_user_id: int | None = None  # Users.id
 
 
 # Deploy operations are matched by name, not by "pos" code — pos codes shift between
@@ -159,6 +161,20 @@ class CrmOrderInfo:
 
 
 @dataclass
+class OrderProjectInfo:
+    """An order's task and project, as resolved by lookup_order_projects(). All None means
+    the lookup worked and the CRM simply has no task/project for that order."""
+
+    task_custom_id: str | None
+    project_crm_id: int | None
+    project_custom_id: str | None
+
+
+# Ids per `id eq … or …` filter, so a URL never grows past what a proxy accepts.
+ODATA_ID_CHUNK = 40
+
+
+@dataclass
 class OrdersFetch:
     orders: list[CrmOrderInfo]
     total: int  # the API's own @total on the first page
@@ -235,6 +251,12 @@ class TaskSourceProvider(Protocol):
 
     def list_orders(self, status: str = "active") -> OrdersFetch: ...
 
+    def lookup_order_projects(self, orders: dict[int, int | None]) -> dict[int, "OrderProjectInfo"]: ...
+
+    def project_id(self, custom_id: str) -> int: ...
+
+    def book_time(self, payload: dict) -> None: ...
+
 
 def _extract_token(payload: dict) -> str:
     token = payload.get("token")
@@ -247,14 +269,22 @@ def _extract_token(payload: dict) -> str:
     return token
 
 
+class TokenStore(Protocol):
+    """Where a login token outlives this process — app/services/crm_token_store.py."""
+
+    def load(self) -> tuple[str, int | None] | None: ...
+
+    def save(self, token: str, crm_user_id: int | None) -> None: ...
+
+
 class InHouseTaskSourceProvider:
     """Talks to the in-house CRM API at settings.task_api_base_url.
 
     Auth flow (confirmed): POST {base_url}/login with
     {username, password, ignorePermissions} returns {"token": "...", "user": {...}}.
     The token is sent as `Authorization: Bearer <token>` on every subsequent call.
-    A token isn't persisted across process restarts — each run authenticates lazily,
-    once, on first use, and again automatically if a call comes back 401.
+    The token lasts 12 hours. With a token_store it is reused across runs, and replaced
+    automatically when a call comes back 401; without one, each run logs in on first use.
 
     The API has two separate path roots under the same host (confirmed by testing
     against the real system): auth/REST endpoints live under {base_url} (e.g.
@@ -280,7 +310,9 @@ class InHouseTaskSourceProvider:
     list_deployable_tasks(), and list_clients() are done.
     """
 
-    def __init__(self, settings: Settings, client: httpx.Client | None = None):
+    def __init__(
+        self, settings: Settings, client: httpx.Client | None = None, token_store: TokenStore | None = None
+    ):
         if not settings.task_api_base_url:
             raise RuntimeError(
                 "task_api_base_url is not configured. Set it in .env once the in-house "
@@ -292,12 +324,16 @@ class InHouseTaskSourceProvider:
         self._deployable_hall_id = settings.task_api_deployable_hall_id
         self._deployable_machine_group_id = settings.task_api_deployable_machine_group_id
         self._plant_id = settings.task_api_plant_id
+        self._time_booking_path = settings.task_api_time_booking_path
         base_url = settings.task_api_base_url.rstrip("/")
         # 30 s, not 10: a /planvisu/orders/list page carries every position and operation
         # of 40 orders, noticeably heavier than the OData feeds this client was sized for.
         self._client = client or httpx.Client(base_url=base_url, timeout=30.0)
         self._odata_base_url = base_url[: -len("/api")] if base_url.endswith("/api") else base_url
         self._token: str | None = None
+        # The login account's own Users.id, known once there is a token.
+        self._crm_user_id: int | None = None
+        self._token_store = token_store
 
     def _login(self) -> str:
         response = self._client.post(
@@ -309,21 +345,39 @@ class InHouseTaskSourceProvider:
             },
         )
         response.raise_for_status()
-        return _extract_token(response.json())
+        payload = response.json()
+        self._crm_user_id = (payload.get("user") or {}).get("id")
+        return _extract_token(payload)
+
+    def _new_token(self) -> None:
+        self._token = self._login()
+        if self._token_store is not None:
+            self._token_store.save(self._token, self._crm_user_id)
+
+    def _ensure_token(self) -> None:
+        if self._token is not None:
+            return
+        saved = self._token_store.load() if self._token_store is not None else None
+        if saved is not None:
+            self._token, self._crm_user_id = saved
+        else:
+            self._new_token()
 
     def _request(self, method: str, path: str, **kwargs) -> httpx.Response:
-        if self._token is None:
-            self._token = self._login()
+        self._ensure_token()
         response = self._client.request(method, path, headers=self._auth_header(), **kwargs)
         if response.status_code == 401:
-            # Token likely expired — re-authenticate once and retry before giving up.
-            self._token = self._login()
+            # Token likely expired — re-authenticate once and retry before giving up. Only on
+            # 401: repeating a booking that failed for another reason could book it twice.
+            self._new_token()
             response = self._client.request(method, path, headers=self._auth_header(), **kwargs)
         response.raise_for_status()
         return response
 
     def _auth_header(self) -> dict[str, str]:
-        return {"Authorization": f"Bearer {self._token}"}
+        # Without this Accept the CRM reports an expired token as 403, not 401 (checked
+        # 2026-12-23), so _request() would never log in again.
+        return {"Authorization": f"Bearer {self._token}", "Accept": "application/json"}
 
     def _odata_get_all(self, path: str, params: dict, page_size: int = 100) -> list[dict]:
         """Page through an OData $top/$skip listing and return every 'value' row.
@@ -384,6 +438,67 @@ class InHouseTaskSourceProvider:
                 return items
             skip += page_size
 
+    def _odata_rows_by_id(self, path: str, ids, select: str) -> dict[int, dict]:
+        """Fetch rows by id, chunked. Plain `id eq … or …`, deliberately not `in` or $expand:
+        neither is confirmed on this OData server (same caution as list_team_leads())."""
+        ids = sorted(set(ids))
+        rows: dict[int, dict] = {}
+        for start in range(0, len(ids), ODATA_ID_CHUNK):
+            chunk = ids[start : start + ODATA_ID_CHUNK]
+            id_filter = " or ".join(f"id eq {row_id}" for row_id in chunk)
+            for row in self._odata_get_all(path, {"$filter": id_filter, "$select": select}):
+                rows[row["id"]] = row
+        return rows
+
+    def lookup_order_projects(self, orders: dict[int, int | None]) -> dict[int, OrderProjectInfo]:
+        """Task and project for each order, keyed by order id.
+
+        `orders` maps each CRM order id to its source task id (None when the order was not
+        created from a task). The project is the task's, falling back to the order's own
+        project_id (decided with the user). Raises on any CRM error, so callers can tell
+        "no project" (in the result, all None) from "couldn't look it up" (exception).
+        """
+        tasks = self._odata_rows_by_id(
+            "/odata/Tasks", (task_id for task_id in orders.values() if task_id), "id,custom_id,project_id"
+        )
+        prod_orders = self._odata_rows_by_id("/odata/ProdOrders", orders.keys(), "id,project_id")
+        project_ids = {row.get("project_id") for row in [*tasks.values(), *prod_orders.values()]} - {None}
+        projects = self._odata_rows_by_id("/odata/Projects", project_ids, "id,custom_id")
+
+        result: dict[int, OrderProjectInfo] = {}
+        for order_id, task_id in orders.items():
+            task = tasks.get(task_id) if task_id else None
+            project_id = (task or {}).get("project_id") or prod_orders.get(order_id, {}).get("project_id")
+            project = projects.get(project_id) if project_id else None
+            result[order_id] = OrderProjectInfo(
+                task_custom_id=str(task["custom_id"]) if task and task.get("custom_id") else None,
+                project_crm_id=project_id if project else None,
+                project_custom_id=str(project["custom_id"]) if project else None,
+            )
+        return result
+
+    def project_id(self, custom_id: str) -> int:
+        """The CRM's own id of the project with this number, e.g. "P009"."""
+        rows = self._odata_get_all("/odata/Projects", {"$filter": f"custom_id eq '{custom_id}'", "$select": "id,custom_id"})
+        if not rows:
+            raise RuntimeError(f"the CRM has no project {custom_id}")
+        return rows[0]["id"]
+
+    def book_time(self, payload: dict) -> None:
+        """POST one time booking, created by the account the tracker logs in with. Raises on
+        anything but 2xx (via _request).
+
+        10 s, not the client's 30: someone is waiting on the Deployed click.
+        """
+        if not self._time_booking_path:
+            raise RuntimeError("task_api_time_booking_path is not configured.")
+        self._ensure_token()
+        if self._crm_user_id is None:
+            raise RuntimeError("CRM login response had no user id to book the time as")
+        self._request(
+            "POST", self._time_booking_path, json={**payload, "user_id_creator": self._crm_user_id}, timeout=10.0
+        )
+
     def get_task(self, task_id: str) -> TaskInfo | None:
         raise NotImplementedError(
             "Need the real task-lookup endpoint path + response shape from the CRM API "
@@ -403,7 +518,7 @@ class InHouseTaskSourceProvider:
             "/odata/Machines",
             {
                 "$filter": "is_active eq true",
-                "$select": "custom_id,name,machine_group_id",
+                "$select": "id,custom_id,name,machine_group_id",
                 "$orderby": "custom_id asc",
             },
         )
@@ -412,6 +527,7 @@ class InHouseTaskSourceProvider:
                 source_system_id=str(row["custom_id"]),
                 name=row["name"],
                 machine_group_id=row.get("machine_group_id"),
+                crm_machine_id=row["id"],
             )
             for row in rows
         ]
@@ -505,7 +621,7 @@ class InHouseTaskSourceProvider:
             "/odata/Users",
             {
                 "$filter": "is_active eq true",
-                "$select": "custom_id,name,email,username",
+                "$select": "id,custom_id,name,email,username",
             },
         )
         return [
@@ -514,6 +630,7 @@ class InHouseTaskSourceProvider:
                 name=row["name"],
                 email=row.get("email"),
                 username=row.get("username"),
+                crm_user_id=row["id"],
             )
             for row in rows
         ]

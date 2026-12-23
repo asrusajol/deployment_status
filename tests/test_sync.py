@@ -333,6 +333,21 @@ def test_sync_user_contacts_backfills_email_and_username_for_a_regular_developer
     assert user.role == UserRole.developer  # unchanged — contact sync never touches role
 
 
+def test_sync_users_stores_and_refreshes_the_crm_machine_id(db_session):
+    for machine_id in (37, 41):  # the CRM can recreate someone's machine under a new id
+        sync_users(db_session, FakeProvider([UserInfo(source_system_id="101088", name="A", crm_machine_id=machine_id)]))
+        assert db_session.query(User).one().crm_machine_id == machine_id
+
+
+def test_sync_user_contacts_stores_the_crm_user_id_without_counting_it_as_backfilled(db_session):
+    sync_users(db_session, FakeProvider([UserInfo(source_system_id="101088", name="A")]))
+    result = sync_user_contacts(
+        db_session, FakeProvider(user_contacts=[UserContactInfo(source_system_id="101088", name="A", crm_user_id=123)])
+    )
+    assert db_session.query(User).one().crm_user_id == 123
+    assert result.backfilled == 0  # the CLI reports this number as "email/username updated"
+
+
 def test_sync_user_contacts_skips_a_user_with_no_matching_machine_record(db_session):
     provider = FakeProvider(user_contacts=[UserContactInfo(source_system_id="541", name="Theodor Scherer")])
 
@@ -474,14 +489,23 @@ import httpx  # noqa: E402
 
 from app.models.crm_order import CrmOrder, CrmOrderPosition  # noqa: E402
 from app.services.sync import sync_crm_orders  # noqa: E402
-from app.services.task_source import CrmOrderInfo, CrmPositionInfo, OrdersFetch  # noqa: E402
+from app.services.task_source import CrmOrderInfo, CrmPositionInfo, OrderProjectInfo, OrdersFetch  # noqa: E402
 
 
 class FakeOrdersProvider:
-    def __init__(self, fetch=None, error=None):
+    def __init__(self, fetch=None, error=None, projects=None, lookup_error=None):
         self._fetch = fetch
         self._error = error
         self.statuses = []
+        self.projects = projects or {}
+        self.lookup_error = lookup_error
+        self.lookups = []
+
+    def lookup_order_projects(self, orders):
+        self.lookups.append(dict(orders))
+        if self.lookup_error is not None:
+            raise self.lookup_error
+        return {order_id: self.projects.get(order_id, OrderProjectInfo(None, None, None)) for order_id in orders}
 
     def list_orders(self, status="active"):
         self.statuses.append(status)
@@ -787,3 +811,57 @@ def test_sync_crm_orders_unfinishes_a_position_that_gets_new_work(db_session):
     reopened = _order_info(1, positions=[_position(10, operations=[{"id": 1, "status": "CLOSED"}, {"id": 2, "status": "PLANNED"}])])
     sync_crm_orders(db_session, FakeOrdersProvider(_fetch(reopened)))
     assert db_session.get(CrmOrderPosition, 10).is_finished is False
+
+
+# --- task/project lookup after the orders sync (2026-12-13-crm-time-booking-design.md)
+
+
+def test_sync_crm_orders_stores_each_new_orders_task_and_project(db_session):
+    provider = FakeOrdersProvider(
+        _fetch(_order_info(1), _order_info(2)), projects={1: OrderProjectInfo("T-4523", 9, "P106")}
+    )
+
+    result = sync_crm_orders(db_session, provider)
+
+    assert provider.lookups == [{1: 4523, 2: 4523}]
+    order = db_session.get(CrmOrder, 1)
+    assert (order.task_custom_id, order.project_crm_id, order.project_custom_id) == ("T-4523", 9, "P106")
+    assert order.project_checked_at is not None
+    # Looked up, CRM has no project: still marked checked, so booking skips it instead of retrying forever.
+    assert db_session.get(CrmOrder, 2).project_checked_at is not None
+    assert result.project_lookup_error is None
+
+
+def test_sync_crm_orders_only_looks_up_orders_not_checked_yet_or_whose_task_changed(db_session):
+    sync_crm_orders(db_session, FakeOrdersProvider(_fetch(_order_info(1), _order_info(2))))
+
+    moved = _order_info(2)
+    moved.source_id = 9999
+    provider = FakeOrdersProvider(_fetch(_order_info(1), moved, _order_info(3)))
+    sync_crm_orders(db_session, provider)
+
+    assert provider.lookups == [{2: 9999, 3: 4523}]
+
+
+def test_sync_crm_orders_sends_no_task_id_for_an_order_not_created_from_a_task(db_session):
+    plain = _order_info(1)
+    plain.source_type = None
+    plain.source_id = None
+    provider = FakeOrdersProvider(_fetch(plain))
+
+    sync_crm_orders(db_session, provider)
+
+    assert provider.lookups == [{1: None}]
+
+
+def test_a_failed_project_lookup_never_undoes_the_orders_sync(db_session):
+    _stored_order(db_session, 7)
+    provider = FakeOrdersProvider(_fetch(_order_info(1)), lookup_error=httpx.ConnectError("CRM down"))
+
+    result = sync_crm_orders(db_session, provider)
+
+    assert db_session.get(CrmOrder, 1) is not None
+    assert db_session.get(CrmOrder, 7).is_closed is True  # the complete fetch still closed it
+    assert db_session.get(CrmOrder, 1).project_checked_at is None  # retried next run
+    assert result.closed == 1 and result.complete is True
+    assert "CRM down" in result.project_lookup_error

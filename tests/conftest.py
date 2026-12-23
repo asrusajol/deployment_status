@@ -1,14 +1,20 @@
-import pytest
-from fastapi.testclient import TestClient
-from sqlalchemy import create_engine
-from sqlalchemy.orm import sessionmaker
-from sqlalchemy.pool import StaticPool
+import os
 
-import app.models  # noqa: F401 — registers all models on Base.metadata
-from app.auth import hash_password
-from app.database import Base, get_db
-from app.main import app
-from app.models.user import User, UserRole
+# Before app.config reads the developer's .env: with booking switched on there, a test that
+# marks a request deployed would book time in a real CRM. Tests that need it set it themselves.
+os.environ["TASK_API_TIME_BOOKING_PATH"] = ""
+
+import pytest  # noqa: E402
+from fastapi.testclient import TestClient  # noqa: E402
+from sqlalchemy import create_engine  # noqa: E402
+from sqlalchemy.orm import sessionmaker  # noqa: E402
+from sqlalchemy.pool import StaticPool  # noqa: E402
+
+import app.models  # noqa: E402,F401 — registers all models on Base.metadata
+from app.auth import hash_password  # noqa: E402
+from app.database import Base, get_db  # noqa: E402
+from app.main import app  # noqa: E402
+from app.models.user import User, UserRole  # noqa: E402
 
 DEFAULT_TEST_PASSWORD = "correct-horse-1"
 

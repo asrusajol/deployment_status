@@ -63,6 +63,11 @@ class User(Base):
     # Mirrored from the in-house API's daily user-roster sync (project_plan.md, Section 6):
     # employees are represented as "Machine" records in that system, hence machine_group_id.
     source_system_id: Mapped[str | None] = mapped_column(String(255), unique=True, index=True, nullable=True)
+    # The CRM's own numeric ids for this person: Users.id and Machines.id. Time booking needs
+    # them (app/services/crm_time_booking.py); source_system_id is the custom_id both share.
+    # Only valid in the CRM they were synced from, and refreshed by every roster sync.
+    crm_user_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    crm_machine_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
     # Not a DB-level ForeignKey deliberately: this is the CRM's raw MachineGroups.id, and
     # the CRM's own referential integrity is outside our control — a team could be renamed,
     # deactivated, or (rarely) deleted between a user's last sync and a team's, which would

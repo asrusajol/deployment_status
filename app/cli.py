@@ -12,6 +12,7 @@ from app.models.deployable_task import DeployableTask
 from app.models.user import User, UserRole
 from app.services.bitbucket_source import BitbucketCloudProvider
 from app.services.client_merge import ClientMergeError, merge_clients
+from app.services.crm_token_store import crm_provider
 from app.services.reports import users_by_team
 from app.services.sync import (
     backfill_crm_orders,
@@ -24,7 +25,6 @@ from app.services.sync import (
     sync_user_contacts,
     sync_users,
 )
-from app.services.task_source import InHouseTaskSourceProvider
 
 MIN_PASSWORD_LENGTH = 8
 
@@ -37,7 +37,7 @@ def cmd_sync_users(_args: argparse.Namespace) -> None:
     # Three CRM endpoints, in sequence: Machines (roster) -> general Users (contact info
     # for everyone) -> supervisor-filtered Users (team lead promotion). See app/services/sync.py.
     settings = get_settings()
-    provider = InHouseTaskSourceProvider(settings)
+    provider = crm_provider(settings)
     db = SessionLocal()
     try:
         _report_sync("users", sync_users(db, provider))
@@ -59,7 +59,7 @@ def cmd_sync_users(_args: argparse.Namespace) -> None:
 
 def cmd_sync_teams(_args: argparse.Namespace) -> None:
     settings = get_settings()
-    provider = InHouseTaskSourceProvider(settings)
+    provider = crm_provider(settings)
     db = SessionLocal()
     try:
         _report_sync("teams", sync_teams(db, provider))
@@ -69,7 +69,7 @@ def cmd_sync_teams(_args: argparse.Namespace) -> None:
 
 def cmd_sync_clients(_args: argparse.Namespace) -> None:
     settings = get_settings()
-    provider = InHouseTaskSourceProvider(settings)
+    provider = crm_provider(settings)
     db = SessionLocal()
     try:
         _report_sync("clients", sync_clients(db, provider))
@@ -113,7 +113,7 @@ def cmd_sync_roster(_args: argparse.Namespace) -> None:
     since it's independent of the other two.
     """
     settings = get_settings()
-    provider = InHouseTaskSourceProvider(settings)
+    provider = crm_provider(settings)
     db = SessionLocal()
     try:
         _report_sync("teams", sync_teams(db, provider))
@@ -152,7 +152,7 @@ def cmd_deployable_tasks(_args: argparse.Namespace) -> None:
     # crontab line. Flat list of currently-PLANNED deploy operations (no readiness-gate
     # concept — see DeployableTaskInfo in task_source.py).
     settings = get_settings()
-    provider = InHouseTaskSourceProvider(settings)
+    provider = crm_provider(settings)
     db = SessionLocal()
     try:
         result = sync_deployable_tasks(db, provider)
@@ -184,7 +184,7 @@ def cmd_sync_orders(_args: argparse.Namespace) -> None:
     # when the fetch came back short of the CRM's @total, so a cron log / MAILTO shows
     # it — an incomplete run still updates what it saw but closes nothing.
     settings = get_settings()
-    provider = InHouseTaskSourceProvider(settings)
+    provider = crm_provider(settings)
     db = SessionLocal()
     try:
         result = sync_crm_orders(db, provider)
@@ -194,7 +194,10 @@ def cmd_sync_orders(_args: argparse.Namespace) -> None:
         f"Synced {result.open_count} open orders ({result.created} new, {result.updated} updated, "
         f"{result.closed} closed) — API total {result.total_reported}, complete: {'yes' if result.complete else 'no'}"
     )
-    if not result.complete:
+    if result.project_lookup_error:
+        # Exit 1 so cron mail shows it; the unchecked orders are looked up again next run.
+        print(f"Task/project lookup failed: {result.project_lookup_error}")
+    if not result.complete or result.project_lookup_error:
         sys.exit(1)
 
 
@@ -203,7 +206,7 @@ def cmd_backfill_crm_orders(_args: argparse.Namespace) -> None:
     # README's deploy checklist). Safe to run again: it only fills crm_position_ids where
     # a request has none yet.
     settings = get_settings()
-    provider = InHouseTaskSourceProvider(settings)
+    provider = crm_provider(settings)
     db = SessionLocal()
     try:
         result = backfill_crm_orders(db, provider)

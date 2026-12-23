@@ -123,6 +123,14 @@
             <div class="status-cell">
               <span class="st-tag st-{{ tag[0] }}"{% if handler %} title="{{ handler }}"{% endif %}>{{ icon(tag[1], 12) }}{{ status_labels.get(r.status, r.status.value) }}</span>
               {% if handler %}<span class="sr-only">{{ handler }}</span>{% endif %}
+              {# CRM time booking (docs/superpowers/specs/2026-12-13-crm-time-booking-design.md):
+                 only a problem is shown; a booked request looks like any other. #}
+              {% set unbooked = r.unbooked_crm_time_bookings if r.status == RequestStatus.completed else [] %}
+              {% if unbooked %}
+                {# A marker on the label, like the return (i) below — a second tag clips both
+                   in the fixed-width Status column. The reason rides on the tooltip. #}
+                <span class="crm-time-unbooked" title="Time not booked: {{ unbooked | map(attribute='error') | select | join('; ') }}">{{ icon("warning", 12) }}<span class="sr-only">Time not booked</span></span>
+              {% endif %}
               {# Inside .status-cell, beside the label — as a sibling of the cell it
                  wrapped onto its own line under the rail, with the count dropping
                  below the glyph.
@@ -280,6 +288,15 @@
                     title="Withdraw"
                   >{{ icon("withdraw") }}<span class="sr-only">Withdraw</span></button>
                 {% endif %}
+              {% elif r.status == RequestStatus.completed and can_deploy and r.unbooked_crm_time_bookings %}
+                {# Retry re-sends failed bookings; held over-limit ones are sent as they are.
+                   A booking that timed out may have reached the CRM anyway, so a Retry can
+                   double-book it until the endpoint ignores repeats. #}
+                {% set book_anyway = r.unbooked_crm_time_bookings | rejectattr("status", "equalto", "over_limit") | list | length == 0 %}
+                {% set retry_label = "Book anyway" if book_anyway else "Retry time booking" %}
+                <form method="post" action="/requests/{{ r.id }}/crm-time/retry" class="inline-form">
+                  <button type="submit" class="retry-booking" title="{{ retry_label }} (a timed-out booking may already be in the CRM)">{{ icon("start") }}<span class="sr-only">{{ retry_label }}</span></button>
+                </form>
               {% elif not can_delete_request(r) and not can_edit_request(r) and not (can_view_audit and r.checklist_confirmations) %}
                 <span class="muted">—</span>
               {% endif %}

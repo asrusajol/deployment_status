@@ -14,14 +14,14 @@ from app.services.task_source import (
 )
 
 
-def _make_provider(handler):
+def _make_provider(handler, token_store=None):
     settings = Settings(
         task_api_base_url="http://crm.test.local/api",
         task_api_username="ahamad",
         task_api_password="placeholder",
     )
     client = httpx.Client(base_url=settings.task_api_base_url, transport=httpx.MockTransport(handler))
-    return InHouseTaskSourceProvider(settings, client=client)
+    return InHouseTaskSourceProvider(settings, client=client, token_store=token_store)
 
 
 def test_login_extracts_token_from_real_response_shape():
@@ -93,6 +93,74 @@ def test_request_reauthenticates_once_on_401_then_succeeds():
     assert calls["data"] == 2
 
 
+class FakeTokenStore:
+    def __init__(self, saved=None):
+        self.saved = saved
+
+    def load(self):
+        return self.saved
+
+    def save(self, token, crm_user_id):
+        self.saved = (token, crm_user_id)
+
+
+def _crm_like_handler(valid_token, calls, data_response=None):
+    """Answers like the real CRM (checked 2026-12-23): a bad token is a 401 only when the
+    request accepts JSON, and a 403 "Unauthorized" otherwise."""
+
+    def handler(request):
+        if request.url.path == "/api/login":
+            calls.append("login")
+            return httpx.Response(201, json={"token": valid_token, "user": {"id": 59}})
+        calls.append("data")
+        if request.headers["authorization"] != f"Bearer {valid_token}":
+            wants_json = request.headers["accept"] == "application/json"
+            return httpx.Response(401 if wants_json else 403, json="Unauthorized")
+        return data_response or httpx.Response(200, json={"ok": True})
+
+    return handler
+
+
+def test_a_new_login_is_saved_with_the_account_id():
+    calls, store = [], FakeTokenStore()
+
+    _make_provider(_crm_like_handler("tok-1", calls), store)._request("GET", "/some-resource")
+
+    assert calls == ["login", "data"]
+    assert store.saved == ("tok-1", 59)
+
+
+def test_a_saved_token_is_used_without_logging_in():
+    calls = []
+    provider = _make_provider(_crm_like_handler("tok-1", calls), FakeTokenStore(("tok-1", 59)))
+
+    assert provider._request("GET", "/some-resource").json() == {"ok": True}
+    assert calls == ["data"]
+    assert provider._crm_user_id == 59
+
+
+def test_an_expired_saved_token_is_replaced_by_one_new_login():
+    calls, store = [], FakeTokenStore(("old", 59))
+
+    response = _make_provider(_crm_like_handler("tok-2", calls), store)._request("GET", "/some-resource")
+
+    assert response.json() == {"ok": True}
+    assert calls == ["data", "login", "data"]
+    assert store.saved == ("tok-2", 59)
+
+
+@pytest.mark.parametrize("status", [403, 422, 500])
+def test_other_errors_do_not_trigger_a_new_login(status):
+    # Repeating a booking that failed for another reason could book it twice.
+    calls = []
+    handler = _crm_like_handler("tok-1", calls, httpx.Response(status, json={"message": "no"}))
+
+    with pytest.raises(httpx.HTTPStatusError):
+        _make_provider(handler, FakeTokenStore(("tok-1", 59)))._request("POST", "/some-resource")
+
+    assert calls == ["data"]
+
+
 def test_odata_get_all_pages_until_a_short_page_is_returned():
     # 5 total rows, page_size=2 -> pages of 2, 2, 1 across $skip=0,2,4
     all_rows = [{"id": i} for i in range(5)]
@@ -119,14 +187,14 @@ def test_list_users_filters_active_and_maps_machine_fields():
         assert request.url.path == "/odata/Machines"
         params = request.url.params
         assert params["$filter"] == "is_active eq true"
-        assert params["$select"] == "custom_id,name,machine_group_id"
+        assert params["$select"] == "id,custom_id,name,machine_group_id"
         assert params["$orderby"] == "custom_id asc"
         return httpx.Response(
             200,
             json={
                 "value": [
-                    {"custom_id": "101088", "name": "Rajib Ahamad", "machine_group_id": 4},
-                    {"custom_id": "101099", "name": "Farhan Ahmed", "machine_group_id": None},
+                    {"id": 37, "custom_id": "101088", "name": "Rajib Ahamad", "machine_group_id": 4},
+                    {"id": 38, "custom_id": "101099", "name": "Farhan Ahmed", "machine_group_id": None},
                 ]
             },
         )
@@ -135,8 +203,8 @@ def test_list_users_filters_active_and_maps_machine_fields():
     users = provider.list_users()
 
     assert users == [
-        UserInfo(source_system_id="101088", name="Rajib Ahamad", machine_group_id=4),
-        UserInfo(source_system_id="101099", name="Farhan Ahmed", machine_group_id=None),
+        UserInfo(source_system_id="101088", name="Rajib Ahamad", machine_group_id=4, crm_machine_id=37),
+        UserInfo(source_system_id="101099", name="Farhan Ahmed", machine_group_id=None, crm_machine_id=38),
     ]
 
 
@@ -265,12 +333,13 @@ def test_list_user_contacts_covers_everyone_active_with_no_supervisor_filter():
         # Deliberately broader than list_team_leads() — no is_supervisor filter, since
         # this backfills contact info for every active person, not just supervisors.
         assert params["$filter"] == "is_active eq true"
-        assert params["$select"] == "custom_id,name,email,username"
+        assert params["$select"] == "id,custom_id,name,email,username"
         return httpx.Response(
             200,
             json={
                 "value": [
                     {
+                        "id": 123,
                         "custom_id": "101003",
                         "name": "Biprojit Roy",
                         "email": "bproy@schertech.com",
@@ -284,7 +353,7 @@ def test_list_user_contacts_covers_everyone_active_with_no_supervisor_filter():
     contacts = provider.list_user_contacts()
 
     assert contacts == [
-        UserContactInfo(source_system_id="101003", name="Biprojit Roy", email="bproy@schertech.com", username="biprojit")
+        UserContactInfo(source_system_id="101003", name="Biprojit Roy", email="bproy@schertech.com", username="biprojit", crm_user_id=123)
     ]
 
 
@@ -697,3 +766,169 @@ def test_list_orders_is_incomplete_when_an_order_appears_mid_list_during_the_run
 
     fetch = _make_provider(handler).list_orders()
     assert fetch.complete is False
+
+
+# --- task/project lookup + time booking (docs/superpowers/specs/2026-12-13-crm-time-booking-design.md)
+
+from app.services.task_source import OrderProjectInfo  # noqa: E402
+
+
+def _odata_rows_by_id(request, rows):
+    # Serves `$filter=id eq 1 or id eq 2` lookups from a dict of rows keyed by id.
+    wanted = {int(part.split(" eq ")[1]) for part in request.url.params["$filter"].split(" or ")}
+    return httpx.Response(200, json={"value": [row for row_id, row in rows.items() if row_id in wanted]})
+
+
+def test_lookup_order_projects_prefers_the_task_project_and_falls_back_to_the_order():
+    calls = []
+
+    def handler(request):
+        if request.url.path == "/api/login":
+            return httpx.Response(200, json={"token": "tok-1"})
+        calls.append((request.url.path, request.url.params["$select"]))
+        if request.url.path == "/odata/Tasks":
+            return _odata_rows_by_id(request, {4523: {"id": 4523, "custom_id": "T-4523", "project_id": 9}})
+        if request.url.path == "/odata/ProdOrders":
+            return _odata_rows_by_id(
+                request, {1: {"id": 1, "project_id": 5}, 2: {"id": 2, "project_id": 5}, 3: {"id": 3, "project_id": None}}
+            )
+        if request.url.path == "/odata/Projects":
+            return _odata_rows_by_id(request, {9: {"id": 9, "custom_id": "P106"}, 5: {"id": 5, "custom_id": "P007"}})
+        raise AssertionError(f"unexpected call {request.url}")
+
+    provider = _make_provider(handler)
+    result = provider.lookup_order_projects({1: 4523, 2: None, 3: None})
+
+    assert result == {
+        1: OrderProjectInfo(task_custom_id="T-4523", project_crm_id=9, project_custom_id="P106"),
+        2: OrderProjectInfo(task_custom_id=None, project_crm_id=5, project_custom_id="P007"),
+        # Looked up fine, the CRM just has no project for it — still in the result.
+        3: OrderProjectInfo(task_custom_id=None, project_crm_id=None, project_custom_id=None),
+    }
+    assert calls == [
+        ("/odata/Tasks", "id,custom_id,project_id"),
+        ("/odata/ProdOrders", "id,project_id"),
+        ("/odata/Projects", "id,custom_id"),
+    ]
+
+
+def test_lookup_order_projects_chunks_long_id_lists():
+    filters = []
+
+    def handler(request):
+        if request.url.path == "/api/login":
+            return httpx.Response(200, json={"token": "tok-1"})
+        if request.url.path == "/odata/ProdOrders":
+            filters.append(request.url.params["$filter"])
+        return httpx.Response(200, json={"value": []})
+
+    provider = _make_provider(handler)
+    provider.lookup_order_projects({order_id: None for order_id in range(1, 42)})
+
+    assert len(filters) == 2
+    assert filters[0].startswith("id eq 1 or id eq 2 or ")
+    assert filters[1] == "id eq 41"
+
+
+def test_lookup_order_projects_raises_when_the_crm_fails():
+    def handler(request):
+        if request.url.path == "/api/login":
+            return httpx.Response(200, json={"token": "tok-1"})
+        return httpx.Response(500, json={"message": "boom"})
+
+    provider = _make_provider(handler)
+    with pytest.raises(httpx.HTTPStatusError):
+        provider.lookup_order_projects({1: 4523})
+
+
+def _make_booking_provider(handler):
+    settings = Settings(
+        task_api_base_url="http://crm.test.local/api",
+        task_api_username="ahamad",
+        task_api_password="placeholder",
+        task_api_time_booking_path="/time-visu/registered-times",
+    )
+    client = httpx.Client(base_url=settings.task_api_base_url, transport=httpx.MockTransport(handler))
+    return InHouseTaskSourceProvider(settings, client=client)
+
+
+BOOKING = {
+    "hours_split": 1.75,
+    "user_id": 123,
+    "machine_id": 37,
+    "project_id": 130,
+    "registerable_id": 130,
+    "registerable_type": "App\\Models\\TaskVisu\\Project",
+    "registered_times_type": "MACHINE",
+    "standard_value_key_activity_type_id": "1",
+    "task_id": None,
+    "prod_order_pos_operation_id": None,
+    "date": "2026-12-23",
+    "comment": "Deployment request #1 (PR-04100, Live) from DevOps",
+}
+
+
+def test_book_time_posts_the_payload_with_the_bearer_token_and_a_short_timeout():
+    seen = {}
+
+    def handler(request):
+        if request.url.path == "/api/login":
+            return httpx.Response(200, json={"token": "tok-1", "user": {"id": 59}})
+        seen["method"] = request.method
+        seen["path"] = request.url.path
+        seen["auth"] = request.headers["Authorization"]
+        seen["accept"] = request.headers["Accept"]
+        seen["body"] = json.loads(request.content)
+        seen["timeout"] = request.extensions["timeout"]["read"]
+        return httpx.Response(201, json={"message": "ok"})
+
+    _make_booking_provider(handler).book_time(BOOKING)
+
+    assert seen == {
+        "method": "POST",
+        "path": "/api/time-visu/registered-times",
+        "auth": "Bearer tok-1",
+        "accept": "application/json",
+        "body": {**BOOKING, "user_id_creator": 59},
+        "timeout": 10.0,
+    }
+
+
+def test_book_time_raises_on_a_rejected_booking():
+    def handler(request):
+        if request.url.path == "/api/login":
+            return httpx.Response(200, json={"token": "tok-1", "user": {"id": 59}})
+        return httpx.Response(422, json={"message": "Unknown project"})
+
+    with pytest.raises(httpx.HTTPStatusError):
+        _make_booking_provider(handler).book_time(BOOKING)
+
+
+def test_book_time_refuses_to_send_without_a_creator_id():
+    def handler(request):
+        assert request.url.path == "/api/login", "nothing may be booked without a creator"
+        return httpx.Response(200, json={"token": "tok-1"})
+
+    with pytest.raises(RuntimeError, match="user id"):
+        _make_booking_provider(handler).book_time(BOOKING)
+
+
+def test_project_id_looks_up_the_crm_id_by_project_number():
+    def handler(request):
+        if request.url.path == "/api/login":
+            return httpx.Response(200, json={"token": "tok-1"})
+        assert request.url.path == "/odata/Projects"
+        assert request.url.params["$filter"] == "custom_id eq 'P009'"
+        return httpx.Response(200, json={"value": [{"id": 9, "custom_id": "P009"}]})
+
+    assert _make_provider(handler).project_id("P009") == 9
+
+
+def test_project_id_names_the_project_the_crm_does_not_have():
+    def handler(request):
+        if request.url.path == "/api/login":
+            return httpx.Response(200, json={"token": "tok-1"})
+        return httpx.Response(200, json={"value": []})
+
+    with pytest.raises(RuntimeError, match="no project P999"):
+        _make_provider(handler).project_id("P999")

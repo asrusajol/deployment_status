@@ -1938,6 +1938,17 @@ code {
   color: var(--on-accent);
 }
 
+/* CRM time booking failed or held over the hour limit: an annotation on "Deployed",
+   red because it's a failure (Retry sits in the Action column). */
+.crm-time-unbooked {
+  display: inline-flex;
+  align-items: center;
+  vertical-align: middle;
+  margin-left: 6px;
+  color: var(--red);
+  cursor: help;
+}
+
 .return-log-count {
   font-style: normal;
   font-size: 0.62rem;
