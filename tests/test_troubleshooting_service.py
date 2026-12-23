@@ -13,6 +13,9 @@ import app.models  # noqa: F401 — registers all models on Base.metadata
 from app.config import Settings
 from app.database import Base
 from app.models.crm_order import CrmOrder
+from app.models.crm_time_booking import CrmTimeBooking
+from app.models.deployment_execution import DeploymentExecution, ExecutionStatus
+from app.models.deployment_request import DeploymentRequest, RequestStatus, RequestType
 from app.models.troubleshooting import TroubleshootingDay, TroubleshootingJob, TroubleshootingMember
 from app.models.user import User, UserRole
 from app.services import troubleshooting as ts
@@ -385,3 +388,58 @@ def test_an_order_brings_its_tasks_text_or_its_own_name(db):
     # The text is a convenience: the order's own project is known without the CRM.
     down = ts.look_up(db, "PR-1", lambda: FakeCrm(down=True), T0)
     assert (down.title, down.project_custom_id, down.looked_up) == ("Order name", "P016", True)
+
+
+# --- a day's hours are not counted twice ------------------------------------------------------
+
+
+def deployment(db, id, start, end, *, booked_for=1, status="booked"):
+    """`start` and `end` in minutes after T0; no `end` is one still open."""
+    db.add(DeploymentRequest(
+        id=id, requested_by=1, request_type=RequestType.db_dump_restore, created_at=T0,
+        status=RequestStatus.completed if end is not None else RequestStatus.in_progress,
+    ))
+    db.flush()
+    db.add(DeploymentExecution(
+        request_id=id, executed_by=1, claimed_at=T0, started_at=T0 + timedelta(minutes=start),
+        completed_at=None if end is None else T0 + timedelta(minutes=end),
+        status=ExecutionStatus.in_progress if end is None else ExecutionStatus.completed,
+    ))
+    if end is not None:
+        # Two projects are two bookings, but the time only passed once.
+        for project in ("P001", "P002"):
+            db.add(CrmTimeBooking(request_id=id, project_custom_id=project, booked_for_user_id=booked_for, hours=1, status=status))
+    db.commit()
+
+
+def test_own_deployments_during_the_timer_are_found_once(db):
+    member = new_job(db).members[0]
+    deployment(db, 1, -30, 30)  # began before the timer: only 30 min overlap
+    deployment(db, 2, 60, 90)
+    deployment(db, 3, 80, 100)  # overlaps the one before: 60-100 is 40 min
+    deployment(db, 4, 120, 150, booked_for=2)  # a teammate clicked Deployed
+    deployment(db, 5, 160, 230, status="over_limit")  # held back, so not in the CRM
+    ts.pause(db, member, T0 + timedelta(hours=4))
+    deployment(db, 6, 300, 330)  # after the timer
+    found = ts.deployment_seconds(db, member, "Asia/Dhaka", T0 + timedelta(hours=9))
+    assert found == {date(2026, 12, 22): 70 * 60}
+
+
+def test_a_deployment_over_midnight_is_split_by_day(db):
+    member = new_job(db, now=T0 + timedelta(hours=8)).members[0]  # 23:00 in Dhaka
+    deployment(db, 1, 8 * 60 + 30, 10 * 60)
+    found = ts.deployment_seconds(db, member, "Asia/Dhaka", T0 + timedelta(hours=12))
+    assert found == {date(2026, 12, 22): 30 * 60, date(2026, 12, 23): 60 * 60}
+
+
+def test_an_open_deployment_is_named_not_subtracted(db):
+    member = new_job(db).members[0]
+    deployment(db, 7, 10, None)
+    assert ts.deployment_seconds(db, member, "Asia/Dhaka", T0 + timedelta(hours=9)) == {}
+    assert ts.open_deployments(db, 1) == [7]
+    assert ts.open_deployments(db, 2) == []
+
+
+@pytest.mark.parametrize("counted, deployed, hours", [(4 * 3600, 3600, 3), (3600, 3600, 0), (3600, 3590, 0.25), (600, 0, 0.25)])
+def test_suggested_hours_leave_deployments_out(counted, deployed, hours):
+    assert ts.suggested_hours(counted, deployed) == hours

@@ -3,6 +3,7 @@ checked hours to the CRM. Rules live in app/services/troubleshooting.py; see
 docs/superpowers/specs/2026-12-23-troubleshooting-time-design.md.
 """
 
+import logging
 from collections.abc import Callable
 from datetime import date, datetime, timezone
 
@@ -20,11 +21,12 @@ from app.models.troubleshooting import ASSIGNED, DECLINED, FINISHED, JOINED, Tro
 from app.models.user import User, UserRole
 from app.routers.dashboard import get_crm_provider_factory
 from app.services import troubleshooting as service
-from app.services.crm_time_booking import booking_date, quarter_hours
+from app.services.crm_time_booking import booking_date
 from app.services.troubleshooting import SendResult, TroubleshootingError
 from app.static_version import STATIC_VERSION
 from app.ws import manager
 
+logger = logging.getLogger(__name__)
 router = APIRouter()
 templates = Jinja2Templates(directory="app/templates")
 templates.env.globals["static_version"] = STATIC_VERSION
@@ -140,6 +142,23 @@ def look_up_reference(
     }
 
 
+@router.get("/support/day-total")
+def day_total(
+    day: str = "", current_user: User = Depends(require_deploy_team_member),
+    crm_provider_factory: Callable = Depends(get_crm_provider_factory),
+) -> dict:
+    """What the CRM already has for you on one day: deployments, support, and time entered
+    there by hand. The hours page asks after it opened, so a slow CRM never holds it up."""
+    try:
+        wanted = date.fromisoformat(day).isoformat()
+        if current_user.crm_user_id is None:
+            raise ValueError("no CRM user id")
+        return {"hours": crm_provider_factory().day_hours(current_user.crm_user_id, wanted)}
+    except Exception:
+        logger.warning("CRM day total failed for user %s on %r", current_user.id, day[:20], exc_info=True)
+        return {"error": "Day's total unknown: couldn't read it from the CRM"}
+
+
 def _new_form(request, db, current_user, settings, *, error=None, submitted=None):
     return templates.TemplateResponse(request, "troubleshooting_form.html", {
         "current_user": current_user, "error": error, "submitted": submitted or service.EMPTY_FORM,
@@ -204,16 +223,17 @@ def _job_page(request, db, job, current_user, settings, *, error=None, submitted
     days = []
     if me and me.status in (JOINED, FINISHED):
         counted = service.counted_seconds(me, settings.crm_time_booking_timezone, as_of)
+        deployed = service.deployment_seconds(db, me, settings.crm_time_booking_timezone, as_of)
         saved = {row.day: row for row in me.days}
         typed = submitted["hours"] if submitted else {}
         for day in sorted({*counted, *saved, *typed}):
             row = saved.get(day)
-            hours = quarter_hours(counted[day]) if day in counted else 0
+            hours = service.suggested_hours(counted.get(day, 0), deployed.get(day, 0))
             if row is not None:
                 hours = float(row.hours)
             locked = row is not None and row.status == "booked"
             days.append({
-                "day": day, "counted": counted.get(day), "row": row, "locked": locked,
+                "day": day, "counted": counted.get(day), "deployed": deployed.get(day, 0), "row": row, "locked": locked,
                 "hours": typed[day] if day in typed and not locked else f"{hours:g}",
             })
     return templates.TemplateResponse(request, "troubleshooting_job.html", {
@@ -222,6 +242,7 @@ def _job_page(request, db, job, current_user, settings, *, error=None, submitted
         "project": submitted["project"] if submitted else (me.project_custom_id if me else None) or job.project_custom_id or "",
         "max_hours": settings.crm_time_booking_max_hours, "today": booking_date(as_of, settings.crm_time_booking_timezone), "projects": service.project_suggestions(db),
         "booking_on": bool(settings.task_api_time_booking_path),
+        "open_deployments": service.open_deployments(db, current_user.id) if me and me.status == JOINED else [],
         "people": [
             user for user in service.assignable_users(db, settings)
             if job.member_for(user.id) is None or job.member_for(user.id).status == DECLINED

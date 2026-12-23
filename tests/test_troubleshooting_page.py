@@ -31,6 +31,11 @@ class FakeCrm:
     def book_time(self, payload):
         self.booked.append(payload)
 
+    def day_hours(self, user_id, day):
+        if day == "2026-12-01":
+            raise RuntimeError("CRM down")
+        return {101: 5.25}[user_id]
+
 
 @pytest.fixture()
 def page(web):
@@ -364,3 +369,19 @@ def test_an_empty_list_has_no_grid_controls(page):
     client, _, _ = page
     html = client.get("/support").text
     assert "Nothing here yet" in html and "data-grid-gear" not in html and 'id="ts-search"' not in html
+
+
+def test_the_days_total_comes_from_the_crm_for_yourself_only(page):
+    client, session, _ = page
+    total = lambda day: client.get("/support/day-total", params={"day": day})
+    assert total("2026-12-22").json() == {"hours": 5.25}
+    assert "error" in total("2026-12-01").json() and "error" in total("nonsense").json()
+    login_as(client, "outsider")
+    assert total("2026-12-22").status_code == 403
+
+
+def test_the_hours_page_asks_for_the_days_total(page):
+    client, _, _ = page
+    create(client)
+    html = client.get("/support/1").text
+    assert "/support/day-total" in html and "data-day-total" in html

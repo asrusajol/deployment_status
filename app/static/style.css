@@ -2615,6 +2615,7 @@ dialog.form-dialog.is-small { width: 480px; }
 .ts-hours td input[type="date"] { width: 150px; }
 .ts-hours tr.ts-over td { background: var(--stCriticalBg); color: var(--stCriticalText); }
 .ts-hours .ts-actions button { margin-top: 0; }
+.ts-overtime { color: var(--stCriticalText); font-weight: 700; }
 .form button.ts-secondary, .form .ts-actions button.btn-std { background: var(--sapButton_Background); border: 1px solid var(--sapButton_BorderColor); color: var(--sapButton_TextColor); }
 .form td button.btn-lite { margin: 0; background: none; color: var(--sapButton_Lite_TextColor); }
 #ts-long[hidden] { display: none; }

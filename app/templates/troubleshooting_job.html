@@ -44,17 +44,20 @@
     <form method="post" action="/support/{{ job.id }}/{{ 'take' if taking else 'join' }}" class="inline-form"><button type="submit" class="btn btn-emph">{{ "Take it" if taking else "Join" }} and start my timer</button></form>
   {% else %}
   <h2 class="ts-heading">{{ "My hours" if me.status == "finished" else "Finish: check my hours" }}</h2>
-  <form method="post" action="/support/{{ job.id }}/hours" class="form ts-hours" data-max-hours="{{ max_hours }}">
+  <form method="post" action="/support/{{ job.id }}/hours" class="form ts-hours" data-max-hours="{{ max_hours }}"{% if booking_on %} data-totals="/support/day-total"{% endif %}>
     <input type="hidden" name="as_of" value="{{ as_of.isoformat() }}">
+    {% if open_deployments %}
+    <p class="message-strip message-error">You have a deployment open ({% for id in open_deployments %}#{{ id }}{{ ", " if not loop.last }}{% endfor %}). Its time is booked when it's marked Deployed, and isn't taken out of the hours below yet.</p>
+    {% endif %}
     <table class="status-table" id="ts-days">
       <thead><tr><th>Day</th><th>Counted</th><th>Hours to book</th><th>CRM</th></tr></thead>
       <tbody>
       {% for d in days %}
         <tr>
           <td>{{ d.day }}{% if not d.locked %}<input type="hidden" name="day" value="{{ d.day }}">{% endif %}</td>
-          <td>{{ d.counted | duration if d.counted else "added by hand" }}</td>
+          <td>{{ d.counted | duration if d.counted else "added by hand" }}{% if d.deployed >= 60 %}<br><span class="muted">− {{ d.deployed | duration }} deployments</span>{% endif %}</td>
           <td>{% if d.locked %}{{ d.hours }}{% else %}<input type="number" name="hours" min="0" max="24" step="0.25" required aria-label="Hours on {{ d.day }}" value="{{ d.hours }}">{% endif %}</td>
-          <td>{% if d.locked %}<span class="st-tag st-positive">{{ icon("deployed") }}Sent{{ " · " ~ d.row.project_custom_id if d.row.project_custom_id }}</span>{% elif d.row and d.row.error %}<span class="error-inline">{{ d.row.error }}</span>{% else %}—{% endif %}</td>
+          <td>{% if d.locked %}<span class="st-tag st-positive">{{ icon("deployed") }}Sent{{ " · " ~ d.row.project_custom_id if d.row.project_custom_id }}</span>{% elif d.row and d.row.error %}<span class="error-inline">{{ d.row.error }}</span>{% endif %}{% if not d.locked %}<div data-day-total aria-live="polite">{{ "—" if not booking_on }}</div>{% endif %}</td>
         </tr>
       {% endfor %}
       </tbody>
@@ -64,7 +67,7 @@
         <td><input type="date" name="day" max="{{ today }}" required aria-label="Day"></td>
         <td>added by hand</td>
         <td><input type="number" name="hours" min="0" max="24" step="0.25" required aria-label="Hours"></td>
-        <td><button type="button" class="btn btn-lite" data-remove-day>Remove</button></td>
+        <td><button type="button" class="btn btn-lite" data-remove-day>Remove</button><div data-day-total aria-live="polite"></div></td>
       </tr>
     </template>
     <div class="ts-actions"><button type="button" class="btn btn-std" id="ts-add-day">Add a day</button><span>Total: <strong id="ts-total"></strong> h</span></div>
@@ -105,7 +108,34 @@
         long.hidden = !over;
         long.querySelector("input").required = over;
       }
-      form.addEventListener("input", sync);
+      // Each day's total: what the CRM has (deployments, time entered there) plus these
+      // hours. Only a warning, never a block: overtime is real.
+      var totals = {}, url = form.getAttribute("data-totals");
+      function showTotals() {
+        if (!url) return;
+        body.querySelectorAll("tr").forEach(function (row) {
+          var note = row.querySelector("[data-day-total]"), day = row.querySelector("[name=day]");
+          if (!note || !day) return;
+          var date = day.value;   // kept: the field may show another day by the time the CRM answers
+          var have = totals[date];
+          note.className = "muted";
+          if (!date) { note.textContent = ""; return; }
+          if (have === undefined) {
+            totals[date] = null;
+            fetch(url + "?day=" + encodeURIComponent(date), { credentials: "same-origin" })
+              .then(function (response) { if (!response.ok || response.redirected) throw new Error(); return response.json(); })
+              .catch(function () { return { error: "Day's total unknown" }; })
+              .then(function (result) { totals[date] = result; showTotals(); });
+          }
+          if (!have) { note.textContent = "Reading the day's total…"; return; }
+          if (have.error) { note.textContent = have.error; return; }
+          var sum = have.hours + (Number(row.querySelector("[name=hours]").value) || 0);
+          var over = sum > Number(form.getAttribute("data-max-hours"));
+          note.textContent = +have.hours.toFixed(2) + " h there already, " + +sum.toFixed(2) + " h in total" + (over ? ". Overtime?" : "");
+          note.className = over ? "ts-overtime" : "muted";
+        });
+      }
+      form.addEventListener("input", function () { sync(); showTotals(); });
       form.querySelector("#ts-add-day").addEventListener("click", function () {
         body.appendChild(form.querySelector("#ts-day-row").content.cloneNode(true));
         body.lastElementChild.querySelector("input").focus();
@@ -114,6 +144,7 @@
         if (event.target.closest("[data-remove-day]")) { event.target.closest("tr").remove(); sync(); }
       });
       sync();
+      showTotals();
     })();
   </script>
   {% endif %}

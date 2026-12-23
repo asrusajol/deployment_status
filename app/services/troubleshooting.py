@@ -15,6 +15,9 @@ from sqlalchemy.orm import Session
 
 from app.config import Settings
 from app.models.crm_order import CrmOrder
+from app.models.crm_time_booking import OVER_LIMIT, CrmTimeBooking
+from app.models.deployment_execution import DeploymentExecution
+from app.models.deployment_request import DeploymentRequest, RequestStatus
 from app.models.troubleshooting import (
     ASSIGNED,
     BOOKED,
@@ -44,13 +47,14 @@ class TroubleshootingError(Exception):
 # --- counting time ----------------------------------------------------------------------
 
 
-def counted_seconds(member: TroubleshootingMember, tz_name: str, now: datetime) -> dict[date, float]:
-    """Running time per local day; a stretch over midnight counts for both days."""
+def _spans(member: TroubleshootingMember, now: datetime) -> list[tuple[datetime, datetime]]:
+    return [(_as_utc(session.started_at), _as_utc(session.ended_at or now)) for session in member.sessions]
+
+
+def _per_day(spans: list[tuple[datetime, datetime]], tz_name: str) -> dict[date, float]:
     tz = ZoneInfo(tz_name)
     totals: dict[date, float] = {}
-    for session in member.sessions:
-        start = _as_utc(session.started_at)
-        end = _as_utc(session.ended_at or now)
+    for start, end in spans:
         while start < end:
             day = start.astimezone(tz).date()
             midnight = datetime.combine(day + timedelta(days=1), time(), tz).astimezone(timezone.utc)
@@ -58,6 +62,52 @@ def counted_seconds(member: TroubleshootingMember, tz_name: str, now: datetime) 
             totals[day] = totals.get(day, 0) + (until - start).total_seconds()
             start = until
     return totals
+
+
+def counted_seconds(member: TroubleshootingMember, tz_name: str, now: datetime) -> dict[date, float]:
+    """Running time per local day; a stretch over midnight counts for both days."""
+    return _per_day(_spans(member, now), tz_name)
+
+
+def deployment_seconds(db: Session, member: TroubleshootingMember, tz_name: str, now: datetime) -> dict[date, float]:
+    """The part of counted_seconds() in which this person was also deploying. Each deployment
+    books its own Start → Deployed time for whoever clicked Deployed, so it isn't support time."""
+    booked = db.query(CrmTimeBooking.request_id).filter(
+        CrmTimeBooking.booked_for_user_id == member.user_id, CrmTimeBooking.status != OVER_LIMIT
+    )
+    deployments = (
+        db.query(DeploymentExecution.started_at, DeploymentExecution.completed_at)
+        .filter(
+            DeploymentExecution.request_id.in_(booked),
+            DeploymentExecution.started_at.isnot(None), DeploymentExecution.completed_at.isnot(None),
+        )
+        .order_by(DeploymentExecution.started_at)
+    )
+    merged: list[list[datetime]] = []  # two deployments at once took the time only once
+    for start, end in deployments:
+        start, end = _as_utc(start), _as_utc(end)
+        if merged and start <= merged[-1][1]:
+            merged[-1][1] = max(merged[-1][1], end)
+        else:
+            merged.append([start, end])
+    both = [(max(a, c), min(b, d)) for a, b in _spans(member, now) for c, d in merged]
+    return _per_day(both, tz_name)
+
+
+def open_deployments(db: Session, user_id: int) -> list[int]:
+    """Requests this person started and nobody marked Deployed yet. Not subtracted: one left
+    open by mistake would swallow the whole support time."""
+    return [request_id for (request_id,) in (
+        db.query(DeploymentExecution.request_id)
+        .join(DeploymentRequest, DeploymentRequest.id == DeploymentExecution.request_id)
+        .filter(DeploymentExecution.executed_by == user_id, DeploymentRequest.status == RequestStatus.in_progress)
+        .order_by(DeploymentExecution.request_id)
+    )]
+
+
+def suggested_hours(counted: float, deployed: float) -> float:
+    rest = counted - deployed
+    return quarter_hours(rest) if rest > 0 else 0
 
 
 def _lock_member(db: Session, member: TroubleshootingMember) -> None:

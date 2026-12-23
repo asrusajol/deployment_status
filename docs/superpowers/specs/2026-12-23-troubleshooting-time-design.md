@@ -52,6 +52,12 @@ to days, stops and starts, and is often handed to a teammate halfway.
   copied to the job when opened, and always shown as text.
 - **Finish stops the timer when the hours page was opened,** so what was checked is booked.
 - Over `CRM_TIME_BOOKING_MAX_HOURS` on one day needs a tick to confirm.
+- **No hour twice:** the suggested hours leave out the time you were also deploying, because
+  that books itself. An open deployment isn't subtracted (one left open by mistake would
+  swallow everything); the page names it instead. Hours already saved are never changed.
+- **Day's total:** the hours page shows what the CRM already has for you that day plus these
+  hours, and asks "Overtime?" above the limit. It never blocks. Parallel deployments, ones for
+  two projects and rounding up still add up in the deployment booking itself.
 - No time in the future: no later day, and today never holds more hours than have passed.
 - **Sending** locks and commits day by day: a double click books once, and Retry only sends
   what isn't booked. After a timeout the CRM may have saved the entry; the page says to check.

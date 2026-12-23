@@ -272,6 +272,8 @@ class TaskSourceProvider(Protocol):
 
     def book_time(self, payload: dict) -> None: ...
 
+    def day_hours(self, user_id: int, day: str) -> float: ...
+
 
 def _extract_token(payload: dict) -> str:
     token = payload.get("token")
@@ -529,6 +531,24 @@ class InHouseTaskSourceProvider:
         self._request(
             "POST", self._time_booking_path, json={**payload, "user_id_creator": self._crm_user_id}, timeout=10.0
         )
+
+    def day_hours(self, user_id: int, day: str) -> float:
+        """Every hour the CRM has for this person (Users.id) on this day, whoever entered it.
+
+        Asked for by type because the CRM requires one, and an entry with both a project and
+        a task is in both answers. Not /odata/UserRegisteredTimes: it leaves out the MACHINE
+        entries, which are the ones we book (checked on crm.test.local 2026-12-23).
+        """
+        if not self._time_booking_path:
+            raise RuntimeError("task_api_time_booking_path is not configured.")
+        entries = {}
+        for kind in ("Project", "Task"):
+            response = self._request("GET", self._time_booking_path, timeout=10.0, params={
+                "user_id": user_id, "date": day, "registerable_type": f"App\\Models\\TaskVisu\\{kind}",
+            })
+            for row in response.json()["data"]:
+                entries[row.get("machine_registered_time_id"), row.get("user_registered_time_id")] = row
+        return sum(float(row.get("hours_split") or 0) for row in entries.values())
 
     def get_task(self, task_id: str) -> TaskInfo | None:
         raise NotImplementedError(
