@@ -44,6 +44,19 @@ class TroubleshootingError(Exception):
     """Refused, with a message for the person who tried it."""
 
 
+class JobGone(Exception):
+    """Withdrawn, deleted or taken back by someone else just before this click (app/main.py
+    sends the person back to the list with this message)."""
+
+    def __init__(self, job_id: int):
+        super().__init__(f"Support #{job_id} was withdrawn, or you're no longer on it")
+
+
+def _text(raw: str) -> str:
+    """Free text as it is stored: Postgres can't hold a NUL character."""
+    return raw.replace("\x00", "").strip()
+
+
 # --- counting time ----------------------------------------------------------------------
 
 
@@ -113,7 +126,9 @@ def suggested_hours(counted: float, deployed: float) -> float:
 def _lock_member(db: Session, member: TroubleshootingMember) -> None:
     """Two clicks (or two tabs) on the same person's part take turns, and the second sees
     what the first did."""
-    db.query(TroubleshootingMember).filter_by(id=member.id).with_for_update().populate_existing().one()
+    job_id = member.job_id
+    if db.query(TroubleshootingMember).filter_by(id=member.id).with_for_update().populate_existing().one_or_none() is None:
+        raise JobGone(job_id)
     db.expire(member, ["sessions", "days"])
 
 
@@ -243,7 +258,7 @@ def create_job(
     is_request: bool = False,
 ) -> TroubleshootingJob:
     """`is_request`: asked for by someone outside the team, who neither works on it nor assigns."""
-    problem = problem.strip()
+    problem = _text(problem)
     if len(problem) > 500:
         raise TroubleshootingError("Keep the problem under 500 characters.")
     assignees = [user_id for user_id in assignees if not (start and user_id == created_by)]
@@ -323,13 +338,15 @@ def _assign(job: TroubleshootingJob, user_ids: list[int], assigned_by: int, note
         elif member.status != DECLINED:
             continue
         member.status, member.decline_reason = ASSIGNED, None
-        member.assigned_by, member.assign_note = assigned_by, note.strip() or None
+        member.assigned_by, member.assign_note = assigned_by, _text(note) or None
         added.append(user_id)
     return added
 
 
 def _lock_job(db: Session, job: TroubleshootingJob) -> None:
-    db.query(TroubleshootingJob).filter_by(id=job.id).with_for_update().populate_existing().one()
+    job_id = job.id
+    if db.query(TroubleshootingJob).filter_by(id=job_id).with_for_update().populate_existing().one_or_none() is None:
+        raise JobGone(job_id)
     db.expire(job, ["members"])
 
 
@@ -372,13 +389,14 @@ def join(db: Session, job: TroubleshootingJob, user_id: int, now: datetime, *, t
 
 
 def decline(db: Session, member: TroubleshootingMember, reason: str) -> None:
-    if not reason.strip():
+    reason = _text(reason)
+    if not reason:
         raise TroubleshootingError("Say why you can't take it.")
     _lock_member(db, member)
     if member.status != ASSIGNED:
         db.rollback()
         raise TroubleshootingError("You already joined this job.")
-    member.status, member.decline_reason = DECLINED, reason.strip()
+    member.status, member.decline_reason = DECLINED, reason
     db.commit()
 
 
@@ -404,7 +422,8 @@ def delete_job(db: Session, job: TroubleshootingJob, *, by_user_id: int) -> None
 def _clean_hours(day: date, raw: str) -> Decimal:
     try:
         hours = Decimal(str(raw).strip())
-        valid = 0 <= hours <= 24 and hours % Decimal("0.25") == 0
+        # quantize: 1e-999999 % 0.25 rounds to 0, but the column can't store it.
+        valid = 0 <= hours <= 24 and hours % Decimal("0.25") == 0 and hours == hours.quantize(Decimal("0.01"))
     except InvalidOperation:
         valid = False
     if not valid:
@@ -418,11 +437,12 @@ def save_hours(
 ) -> None:
     """Finish this person's part with the hours they checked. The timer stops at `as_of`, when
     the page they checked was opened: what they saw is what gets booked."""
+    outcome = _text(outcome)
     _lock_member(db, member)
     try:
         if member.status not in (JOINED, FINISHED):
             raise TroubleshootingError("Join this job first.")
-        if not outcome.strip():
+        if not outcome:
             raise TroubleshootingError("Write a short note: what was it?")
         project_custom_id = clean_project(project)
         if project_custom_id is None:
@@ -461,7 +481,7 @@ def save_hours(
             row = TroubleshootingDay(day=day, status=PENDING)
             member.days.append(row)
         row.hours = value
-    member.status, member.outcome, member.project_custom_id = FINISHED, outcome.strip(), project_custom_id
+    member.status, member.outcome, member.project_custom_id = FINISHED, outcome, project_custom_id
     db.commit()
 
 

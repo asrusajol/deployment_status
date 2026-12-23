@@ -4,11 +4,13 @@ import re
 from datetime import datetime, timedelta, timezone
 
 import pytest
+from sqlalchemy import text
 
 from app.config import Settings, get_settings
 from app.main import app
 from app.models.troubleshooting import TroubleshootingJob, TroubleshootingMember, TroubleshootingSession
 from app.models.user import UserRole
+from app.routers import troubleshooting as troubleshooting_router
 from app.routers.dashboard import get_crm_provider_factory
 from app.services.task_source import TaskRef
 from tests.conftest import DEFAULT_TEST_PASSWORD, login_as, make_user
@@ -385,3 +387,50 @@ def test_the_hours_page_asks_for_the_days_total(page):
     create(client)
     html = client.get("/support/1").text
     assert "/support/day-total" in html and "data-day-total" in html
+
+
+@pytest.mark.parametrize("path, data", [
+    ("take", {}), ("join", {}), ("assign", {"assignee": "2"}), ("unassign/2", {}), ("pause", {}), ("resume", {}),
+    ("decline", {"reason": "busy"}), ("hours", {"as_of": "2099-01-01T00:00:00", "outcome": "x", "project": "P009"}), ("delete", {}),
+])
+def test_a_job_deleted_just_before_the_click_is_explained_not_an_error(page, monkeypatch, path, data):
+    """Someone else's withdraw commits after this request found the job, before it locks it."""
+    client, session, _ = page
+    create(client)
+    find = troubleshooting_router._job_or_404
+
+    def find_then_lose_it(db, job_id, user):
+        job = find(db, job_id, user)
+        job.member_for(user.id)
+        for table in ("troubleshooting_sessions", "troubleshooting_members", "troubleshooting_jobs"):
+            db.execute(text(f"DELETE FROM {table}"))
+        return job
+
+    monkeypatch.setattr(troubleshooting_router, "_job_or_404", find_then_lose_it)
+    response = client.post(f"/support/1/{path}", data=data, follow_redirects=False)
+    assert (response.status_code, response.headers["location"]) == (303, "/support")
+    assert "Support #1 was withdrawn, or you&#39;re no longer on it" in client.get("/support").text
+
+
+def test_text_loses_nul_characters_that_postgres_cannot_store(page):
+    client, session, _ = page
+    create(client, problem="a\x00b", assignee="2", note="c\x00d")
+    job = session.query(TroubleshootingJob).one()
+    assert (job.problem, job.member_for(2).assign_note) == ("ab", "cd")
+    fields = form_fields(client.get("/support/1").text)
+    client.post("/support/1/hours", data={**fields, "outcome": "e\x00f", "project": "P009"})
+    login_as(client, "saikat")
+    client.post("/support/1/decline", data={"reason": "\x00"})
+    assert job.member_for(2).status == "assigned"
+    client.post("/support/1/decline", data={"reason": "g\x00h"})
+    session.expire_all()
+    assert (job.member_for(1).outcome, job.member_for(2).decline_reason) == ("ef", "gh")
+
+
+@pytest.mark.parametrize("hours", ["1e-999999999", "0.001", "NaN", "1e999999"])
+def test_hours_the_column_cannot_store_are_refused(page, hours):
+    client, session, _ = page
+    create(client)
+    fields = form_fields(client.get("/support/1").text)
+    response = client.post("/support/1/hours", data={**fields, "hours": hours, "outcome": "x", "project": "P009"})
+    assert response.status_code == 400 and "enter hours from 0 to 24" in response.text

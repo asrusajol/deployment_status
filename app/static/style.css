@@ -2582,13 +2582,15 @@ dialog.form-dialog.is-small { width: 480px; }
 .nav-badge { min-width: 18px; padding: 0 5px; border-radius: 9px; background: var(--sapButton_Emphasized_Background); color: var(--sapButton_Emphasized_TextColor); font-size: 12px; font-weight: 700; line-height: 18px; text-align: center; }
 .nav-collapsed .nav-badge { position: absolute; margin: -16px 0 0 22px; }
 .ts-table td a { color: var(--sapBrandColor); }
-/* Requested By / At, Status and Action are .requests-table's own widths. */
+/* Requested By / At and Action are .requests-table's own widths. Together they fit a
+   1920px screen with the menu open: wider, Status slides under the pinned Action column. */
 .ts-table [data-col="no"] { width: 60px; }
 .ts-table [data-col="task-order"] { width: 150px; }
-.ts-table [data-col="problem"] { width: 320px; }
+.ts-table [data-col="problem"] { width: 260px; }
 .ts-table [data-col="project"] { width: 90px; }
-.ts-table [data-col="people"] { width: 260px; }
+.ts-table [data-col="people"] { width: 210px; }
 .ts-table [data-col="my-time"] { width: 110px; }
+.ts-table [data-col="status"] { width: 170px; }
 .ts-table .ts-actions { flex-wrap: nowrap; justify-content: center; }
 .ts-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .ts-table td a.btn { text-decoration: none; }

@@ -17,6 +17,7 @@ from app.routers.management import router as management_router
 from app.routers.release_tracker import router as release_tracker_router
 from app.routers.seeder_collection import router as seeder_collection_router
 from app.routers.troubleshooting import router as troubleshooting_router
+from app.services.troubleshooting import JobGone
 from app.theme import DEFAULT_THEME, THEME_COOKIE, THEME_COOKIE_MAX_AGE, THEMES
 from app.ws import manager
 
@@ -70,6 +71,12 @@ def not_authenticated_handler(_request: Request, exc: NotAuthenticatedError) -> 
     # so a protected page bounces to /login (or /change-password) rather than showing a
     # bare 401 — there's no JSON API here for a 401 status code to be useful to.
     return RedirectResponse(url=exc.redirect_to, status_code=303)
+
+
+@app.exception_handler(JobGone)
+def job_gone_handler(request: Request, exc: JobGone) -> RedirectResponse:
+    toast.toast(request, str(exc))
+    return RedirectResponse(url="/support", status_code=303)
 
 
 @app.get("/health")
