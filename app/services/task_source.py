@@ -18,6 +18,7 @@ from typing import Protocol
 import httpx
 
 from app.config import Settings
+from app.services.crm_text import html_to_text
 
 
 @dataclass
@@ -170,6 +171,18 @@ class OrderProjectInfo:
     project_custom_id: str | None
 
 
+@dataclass
+class TaskRef:
+    """A CRM task found by the number people use for it ("T3139")."""
+
+    id: int
+    custom_id: str
+    project_custom_id: str | None
+    # Only with find_task(with_text=True).
+    title: str | None = None
+    description: str | None = None
+
+
 # Ids per `id eq … or …` filter, so a URL never grows past what a proxy accepts.
 ODATA_ID_CHUNK = 40
 
@@ -253,9 +266,13 @@ class TaskSourceProvider(Protocol):
 
     def lookup_order_projects(self, orders: dict[int, int | None]) -> dict[int, "OrderProjectInfo"]: ...
 
+    def find_task(self, custom_id: str, with_text: bool = False) -> "TaskRef | None": ...
+
     def project_id(self, custom_id: str) -> int: ...
 
     def book_time(self, payload: dict) -> None: ...
+
+    def day_hours(self, user_id: int, day: str) -> float: ...
 
 
 def _extract_token(payload: dict) -> str:
@@ -477,6 +494,22 @@ class InHouseTaskSourceProvider:
             )
         return result
 
+    def find_task(self, custom_id: str, with_text: bool = False) -> TaskRef | None:
+        """The task with this number, e.g. "T3139", and its project. None when the CRM has
+        no such task; raises when it couldn't be asked. The caller checks the number's
+        format — it goes into the filter as is. The title and description are only fetched
+        when asked for: a description can be megabytes of pasted images."""
+        fields = "id,custom_id,project_id" + (",name,description" if with_text else "")
+        rows = self._odata_get_all("/odata/Tasks", {"$filter": f"custom_id eq '{custom_id}'", "$select": fields})
+        if not rows:
+            return None
+        project_id = rows[0].get("project_id")
+        project = self._odata_rows_by_id("/odata/Projects", [project_id], "id,custom_id").get(project_id) if project_id else None
+        return TaskRef(
+            rows[0]["id"], str(rows[0]["custom_id"]), str(project["custom_id"]) if project else None,
+            title=rows[0].get("name"), description=html_to_text(rows[0].get("description")),
+        )
+
     def project_id(self, custom_id: str) -> int:
         """The CRM's own id of the project with this number, e.g. "P009"."""
         rows = self._odata_get_all("/odata/Projects", {"$filter": f"custom_id eq '{custom_id}'", "$select": "id,custom_id"})
@@ -498,6 +531,24 @@ class InHouseTaskSourceProvider:
         self._request(
             "POST", self._time_booking_path, json={**payload, "user_id_creator": self._crm_user_id}, timeout=10.0
         )
+
+    def day_hours(self, user_id: int, day: str) -> float:
+        """Every hour the CRM has for this person (Users.id) on this day, whoever entered it.
+
+        Asked for by type because the CRM requires one, and an entry with both a project and
+        a task is in both answers. Not /odata/UserRegisteredTimes: it leaves out the MACHINE
+        entries, which are the ones we book (checked on crm.test.local 2026-12-23).
+        """
+        if not self._time_booking_path:
+            raise RuntimeError("task_api_time_booking_path is not configured.")
+        entries = {}
+        for kind in ("Project", "Task"):
+            response = self._request("GET", self._time_booking_path, timeout=10.0, params={
+                "user_id": user_id, "date": day, "registerable_type": f"App\\Models\\TaskVisu\\{kind}",
+            })
+            for row in response.json()["data"]:
+                entries[row.get("machine_registered_time_id"), row.get("user_registered_time_id")] = row
+        return sum(float(row.get("hours_split") or 0) for row in entries.values())
 
     def get_task(self, task_id: str) -> TaskInfo | None:
         raise NotImplementedError(

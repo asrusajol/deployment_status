@@ -16,6 +16,8 @@ from app.routers.dashboard import router as dashboard_router
 from app.routers.management import router as management_router
 from app.routers.release_tracker import router as release_tracker_router
 from app.routers.seeder_collection import router as seeder_collection_router
+from app.routers.troubleshooting import router as troubleshooting_router
+from app.services.troubleshooting import JobGone
 from app.theme import DEFAULT_THEME, THEME_COOKIE, THEME_COOKIE_MAX_AGE, THEMES
 from app.ws import manager
 
@@ -45,6 +47,8 @@ async def theme_middleware(request: Request, call_next):
     else:
         request.state.theme = cookie if cookie in THEMES else DEFAULT_THEME
     request.state.theme_options = list(THEMES.items())
+    # For base.html: only this team gets the Support badge.
+    request.state.deploy_team_id = settings.task_api_deployable_machine_group_id
     response = await call_next(request)
     if requested in THEMES:
         response.set_cookie(THEME_COOKIE, requested, max_age=THEME_COOKIE_MAX_AGE, samesite="lax")
@@ -58,6 +62,7 @@ app.include_router(dashboard_router)
 app.include_router(release_tracker_router)
 app.include_router(seeder_collection_router)
 app.include_router(clients_router)
+app.include_router(troubleshooting_router)
 
 
 @app.exception_handler(NotAuthenticatedError)
@@ -66,6 +71,12 @@ def not_authenticated_handler(_request: Request, exc: NotAuthenticatedError) -> 
     # so a protected page bounces to /login (or /change-password) rather than showing a
     # bare 401 — there's no JSON API here for a 401 status code to be useful to.
     return RedirectResponse(url=exc.redirect_to, status_code=303)
+
+
+@app.exception_handler(JobGone)
+def job_gone_handler(request: Request, exc: JobGone) -> RedirectResponse:
+    toast.toast(request, str(exc))
+    return RedirectResponse(url="/support", status_code=303)
 
 
 @app.get("/health")

@@ -27,7 +27,10 @@ def _as_utc(value: datetime) -> datetime:
 
 def booking_hours(started_at: datetime, completed_at: datetime) -> float:
     """Start → Deployed, rounded up to the next quarter hour, never 0."""
-    seconds = (_as_utc(completed_at) - _as_utc(started_at)).total_seconds()
+    return quarter_hours((_as_utc(completed_at) - _as_utc(started_at)).total_seconds())
+
+
+def quarter_hours(seconds: float) -> float:
     return max(1, math.ceil(seconds / 900)) / 4
 
 
@@ -56,6 +59,32 @@ def _reason(exc: Exception) -> str:
     if isinstance(exc, httpx.HTTPStatusError):
         return f"CRM returned {exc.response.status_code}: {exc.response.text[:200]}"
     return f"{type(exc).__name__}: {exc}"[:300]
+
+
+def missing_crm_ids(user: User | None) -> str | None:
+    """Why this person's time can't be booked, or None when it can."""
+    if user and user.crm_user_id and user.crm_machine_id:
+        return None
+    missing = "no CRM user id" if not (user and user.crm_user_id) else "no CRM machine id"
+    return f"{user.name if user else 'user'} has {missing} — run the roster sync, then Retry"
+
+
+def time_payload(user: User, *, hours: float, day: str, comment: str, settings: Settings) -> dict:
+    """The CRM's time entry, minus project_id / registerable_id (looked up when sending)."""
+    return {
+        "hours_split": hours,
+        "user_id": user.crm_user_id,
+        "machine_id": user.crm_machine_id,
+        # The CRM defines employees as machines: machine hours are the person's hours
+        # (decided by the user), so not EMPLOYEE or EMPLOYEE_MACHINE.
+        "registered_times_type": "MACHINE",
+        "registerable_type": CRM_PROJECT_TYPE,
+        "standard_value_key_activity_type_id": settings.crm_time_booking_activity_type_id,
+        "task_id": None,
+        "prod_order_pos_operation_id": None,
+        "date": day,
+        "comment": comment,
+    }
 
 
 @dataclass
@@ -181,25 +210,15 @@ def book_request_time(
             row.status = OVER_LIMIT
             row.error = f"duration {row_hours:g} h exceeds {settings.crm_time_booking_max_hours:g} h"
             continue
-        if not user or not user.crm_user_id or not user.crm_machine_id:
-            missing = "no CRM user id" if not (user and user.crm_user_id) else "no CRM machine id"
+        if problem := missing_crm_ids(user):
             row.status = FAILED
-            row.error = f"{user.name if user else 'user'} has {missing} — run the roster sync, then Retry"
+            row.error = problem
             continue
-        payload = {
-            "hours_split": row_hours,
-            "user_id": user.crm_user_id,
-            "machine_id": user.crm_machine_id,
-            # The CRM defines employees as machines: machine hours are the person's hours
-            # (decided by the user), so not EMPLOYEE or EMPLOYEE_MACHINE.
-            "registered_times_type": "MACHINE",
-            "registerable_type": CRM_PROJECT_TYPE,
-            "standard_value_key_activity_type_id": settings.crm_time_booking_activity_type_id,
-            "task_id": None,
-            "prod_order_pos_operation_id": None,
-            "date": booking_date(execution.completed_at, settings.crm_time_booking_timezone),
-            "comment": booking_comment(deployment_request.id, order_custom_ids, deployment_request.environment),
-        }
+        payload = time_payload(
+            user, hours=row_hours, settings=settings,
+            day=booking_date(execution.completed_at, settings.crm_time_booking_timezone),
+            comment=booking_comment(deployment_request.id, order_custom_ids, deployment_request.environment),
+        )
         row.attempts = (row.attempts or 0) + 1
         row.last_attempt_at = now
         try:

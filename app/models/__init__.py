@@ -14,6 +14,12 @@ from app.models.deployment_request import DeploymentRequest
 from app.models.request_return import RequestReturn
 from app.models.seeder_command import SeederCommand
 from app.models.team import Team
+from app.models.troubleshooting import (
+    TroubleshootingDay,
+    TroubleshootingJob,
+    TroubleshootingMember,
+    TroubleshootingSession,
+)
 from app.models.user import User
 
 __all__ = [
@@ -36,5 +42,9 @@ __all__ = [
     "RequestReturn",
     "SeederCommand",
     "Team",
+    "TroubleshootingDay",
+    "TroubleshootingJob",
+    "TroubleshootingMember",
+    "TroubleshootingSession",
     "User",
 ]

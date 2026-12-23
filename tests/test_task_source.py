@@ -932,3 +932,46 @@ def test_project_id_names_the_project_the_crm_does_not_have():
 
     with pytest.raises(RuntimeError, match="no project P999"):
         _make_provider(handler).project_id("P999")
+
+
+@pytest.mark.parametrize("with_text", [False, True])
+def test_find_task_reads_the_project_and_only_on_request_the_text(with_text):
+    def handler(request):
+        if request.url.path == "/api/login":
+            return httpx.Response(200, json={"token": "tok-1"})
+        if request.url.path == "/odata/Projects":
+            return httpx.Response(200, json={"value": [{"id": 69, "custom_id": "P069"}]})
+        assert request.url.params["$filter"] == "custom_id eq 'T3134'"
+        fields = request.url.params["$select"].split(",")
+        assert ("description" in fields) == with_text
+        row = {"id": 3525, "custom_id": "T3134", "project_id": 69, "name": "PersonalVisu", "description": "<p>A</p><p>B</p>"}
+        return httpx.Response(200, json={"value": [{field: row[field] for field in fields}]})
+
+    task = _make_provider(handler).find_task("T3134", with_text=with_text)
+    assert (task.id, task.custom_id, task.project_custom_id) == (3525, "T3134", "P069")
+    assert (task.title, task.description) == (("PersonalVisu", "A\nB") if with_text else (None, None))
+
+
+def test_day_hours_adds_project_and_task_entries_once():
+    """The CRM lists entries by type, and gives one that has both in both lists."""
+    lists = {
+        "App\\Models\\TaskVisu\\Project": [
+            {"machine_registered_time_id": 1, "user_registered_time_id": None, "hours_split": 2.25},
+            {"machine_registered_time_id": 2, "user_registered_time_id": None, "hours_split": "0.5"},
+        ],
+        "App\\Models\\TaskVisu\\Task": [
+            {"machine_registered_time_id": 2, "user_registered_time_id": None, "hours_split": "0.5"},
+            {"machine_registered_time_id": None, "user_registered_time_id": 2, "hours_split": 1},
+        ],
+    }
+
+    def handler(request):
+        if request.url.path == "/api/login":
+            return httpx.Response(200, json={"token": "tok-1"})
+        assert request.url.path == "/api/time-visu/registered-times" and request.method == "GET"
+        assert (request.url.params["user_id"], request.url.params["date"]) == ("123", "2026-12-23")
+        return httpx.Response(200, json={"data": lists[request.url.params["registerable_type"]]})
+
+    provider = _make_provider(handler)
+    provider._time_booking_path = "/time-visu/registered-times"
+    assert provider.day_hours(123, "2026-12-23") == 3.75

@@ -1,0 +1,13 @@
+{# app/templates/troubleshooting_form.html — open a support job, or ask for one #}
+{% extends "base_dialog.html" if request.query_params.get("dialog") == "1" else "base.html" %}
+{% from "_troubleshooting_fields.html" import new_job_form, request_form %}
+{% block title %}New Support Request — Deployment Tracker{% endblock %}
+{% block content %}
+  <section class="card page-card">
+  <div class="toolbar"><div class="toolbar-lead"><h1 class="toolbar-title">New Support Request</h1></div></div>
+  <div class="card-body">
+  {% if error %}<p class="error" role="alert">{{ error }}</p>{% endif %}
+  {{ new_job_form(ts, submitted) if ts else request_form(submitted) }}
+  </div>
+  </section>
+{% endblock %}

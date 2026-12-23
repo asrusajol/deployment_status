@@ -36,6 +36,7 @@ from sqlalchemy.orm import Session, joinedload, selectinload
 from app.auth import (
     can_approve_deployment_request,
     can_delete_request,
+    can_deploy,
     can_edit_request,
     can_resubmit_request,
     can_view_checklist_audit,
@@ -75,6 +76,7 @@ from app.services.release_tracker import current_version_for, record_client_depl
 from app.services.crm_time_booking import book_request_time, retry_request_time
 from app.services.crm_token_store import crm_provider
 from app.services.sync import sync_crm_orders
+from app.services.troubleshooting import EMPTY_FORM, new_form_context
 from app.services.task_source import InHouseTaskSourceProvider
 from app.static_version import STATIC_VERSION
 from app.ws import manager
@@ -267,6 +269,9 @@ def _request_form_context(
         # (request_form.html) filters this client-side by the selected Client + System,
         # same "embed everything, filter in JS" approach as positions above.
         "client_system_urls": db.query(ClientSystemUrl).all(),
+        # The Support tab: the full form for the deploy team, a plain request for anyone else.
+        "ts": new_form_context(db, current_user, get_settings()) if can_deploy(current_user, get_settings()) else None,
+        "ts_submitted": EMPTY_FORM,
         "active_tab": active_tab,
         "error": error,
         "notice": notice,

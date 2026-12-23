@@ -1,6 +1,6 @@
 """Cache-busting version stamp for static assets.
 
-Computed once at process start from the content hash of style.css and grid.js, and
+Computed once at process start from the content hash of style.css, grid.js and alerts.js, and
 appended as `?v=...` to their links in base.html — a fresh deploy then always invalidates
 browsers' cached copy of the CSS instead of them silently keeping an old stylesheet
 after an HTML/CSS mismatch. This bit us once for real: a new button's markup shipped
@@ -18,7 +18,7 @@ from pathlib import Path
 _STATIC = Path(__file__).parent / "static"
 # Every static file pages load as code. grid.js joined style.css here when the table
 # script moved out of the templates — it needs the same cache-busting.
-_VERSIONED = [_STATIC / "style.css", _STATIC / "grid.js"]
+_VERSIONED = [_STATIC / "style.css", _STATIC / "grid.js", _STATIC / "alerts.js"]
 
 
 def compute_static_version(paths) -> str:

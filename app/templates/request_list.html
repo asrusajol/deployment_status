@@ -60,13 +60,7 @@
     <div class="toolbar">
       <h1 class="toolbar-title">Request ({{ total_count }})</h1>
       <div class="toolbar-buttons">
-        {# Hidden until JS confirms the browser supports the Notification API and hasn't
-           already been asked (see the script below) — permission must be requested from
-           a user gesture (this button click), not on page load, or most browsers ignore
-           it. #}
-        <span id="notifications-enabled-notice" class="toolbar-note" hidden
-          title="You'll get a popup here (even minimized) when a request needs your approval or is ready to deploy.">Desktop notifications on</span>
-        <button type="button" id="enable-notifications-button" class="btn btn-lite" hidden>Enable Desktop Notifications</button>
+        {% include "_enable_alerts.html" %}
         <form method="get" action="/requests" class="page-size-form">
           <label for="page_size">Rows per page</label>
           {% for name, value in list_params.items() %}<input type="hidden" name="{{ name }}" value="{{ value }}">{% endfor %}
@@ -334,10 +328,7 @@
             });
           }
         });
-        if (events.length > 0) {
-          playNotificationSound();
-          events.forEach(showDesktopNotification);
-        }
+        dtAlert(events);
       }
       localStorage.setItem(SNAPSHOT_KEY, JSON.stringify(currentSnapshot));
 
@@ -358,69 +349,6 @@
           return "Test.local Deployment" + (row.server ? " · " + row.server : "");
         }
         return "Deployment request";
-      }
-
-      function playNotificationSound() {
-        try {
-          var Ctx = window.AudioContext || window.webkitAudioContext;
-          var ctx = new Ctx();
-          var oscillator = ctx.createOscillator();
-          var gain = ctx.createGain();
-          oscillator.type = "sine";
-          oscillator.frequency.value = 880;
-          gain.gain.setValueAtTime(0.2, ctx.currentTime);
-          gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.5);
-          oscillator.connect(gain);
-          gain.connect(ctx.destination);
-          oscillator.start();
-          oscillator.stop(ctx.currentTime + 0.5);
-        } catch (e) {
-          // Browsers that block audio before any user interaction on the page, or lack
-          // Web Audio support entirely — fail silently, the refreshed queue is still there.
-        }
-      }
-
-      // Desktop/OS-level popups via the browser's own Notification API — works while
-      // this tab is open somewhere, even minimized/backgrounded, but NOT after the tab
-      // or browser is actually closed (that needs real Web Push: VAPID keys, a service
-      // worker, server-stored subscriptions — a much bigger build this app doesn't have).
-      function showDesktopNotification(event) {
-        if (!("Notification" in window) || Notification.permission !== "granted") return;
-        try {
-          var notification = new Notification(event.title, {
-            body: event.body,
-            tag: event.title + event.body, // de-dupes identical popups across rapid reloads
-          });
-          notification.onclick = function () {
-            window.focus();
-            notification.close();
-          };
-        } catch (e) {
-          // Some browsers throw if notifications are disabled at the OS level even
-          // though `Notification.permission` reads "granted" — the beep still fired.
-        }
-      }
-
-      // --- Permission prompt --------------------------------------------------------
-      var enableButton = document.getElementById("enable-notifications-button");
-      var enabledNotice = document.getElementById("notifications-enabled-notice");
-
-      if ("Notification" in window) {
-        if (Notification.permission === "granted") {
-          enabledNotice.hidden = false;
-        } else if (Notification.permission === "default") {
-          // Must be requested from a user gesture (this click), not on page load, or
-          // most browsers silently ignore the request instead of showing the prompt.
-          enableButton.hidden = false;
-          enableButton.addEventListener("click", function () {
-            Notification.requestPermission().then(function (permission) {
-              enableButton.hidden = true;
-              if (permission === "granted") enabledNotice.hidden = false;
-            });
-          });
-        }
-        // permission === "denied": browser is blocking it at the OS/browser-settings
-        // level — nothing this page can do except keep the audible beep as a fallback.
       }
 
       // Keeps this page's queue current without the user having to hit reload — a

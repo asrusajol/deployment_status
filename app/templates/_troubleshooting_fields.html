@@ -1,0 +1,113 @@
+{# Shared by the Support pages and New Request's Support tab. #}
+{% macro project_field(value, projects, required=False, hint="") %}
+  <div class="field">
+    <label for="ts-project">Project{% if not required %} <span class="optional">(optional)</span>{% endif %}</label>
+    <input type="text" id="ts-project" name="project" value="{{ value }}" list="ts-projects" autocomplete="off" placeholder="P009"{% if required %} required{% endif %}>
+    <datalist id="ts-projects">{% for number, customers in projects %}<option value="{{ number }}">{{ customers }}</option>{% endfor %}</datalist>
+    {% if hint %}<span class="muted">{{ hint }}</span>{% endif %}
+  </div>
+{% endmacro %}
+
+{% macro people_field(people, chosen=(), note="") %}
+  <fieldset class="ts-people">
+    <legend>Assign teammates</legend>
+    {% for person in people %}
+      <label class="ts-check"><input type="checkbox" name="assignee" value="{{ person.id }}"{% if person.id | string in chosen %} checked{% endif %}>{{ person.name }}</label>
+    {% else %}
+      <span class="muted">Nobody else to assign.</span>
+    {% endfor %}
+  </fieldset>
+  <div class="field">
+    <label for="ts-note">Note for them <span class="optional">(optional)</span></label>
+    <textarea id="ts-note" name="note" rows="2" maxlength="1000" placeholder="e.g. Logs checked, please finish">{{ note }}</textarea>
+  </div>
+{% endmacro %}
+
+{# For people outside the deploy team: the team decides who, when and which project. #}
+{% macro request_form(submitted, cancel=True) %}
+  <form method="post" action="/support" class="form">
+    <div class="field">
+      <label for="ts-problem">What do you need?</label>
+      <textarea id="ts-problem" name="problem" rows="4" required maxlength="500" placeholder="e.g. igus test: orders page returns 500 since this morning">{{ submitted.problem or "" }}</textarea>
+    </div>
+    <div class="field">
+      <label for="ts-reference">Task or order <span class="optional">(optional)</span></label>
+      <input type="text" id="ts-reference" name="reference" value="{{ submitted.reference or '' }}" autocomplete="off" placeholder="T3139 or PR-03593">
+    </div>
+    <p class="hint">This goes to the whole DevOps team. You can follow it on the Support page.</p>
+    <button type="submit">Submit Request</button>
+    {% if cancel %}<a href="/support" class="link-button">Cancel</a>{% endif %}
+  </form>
+{% endmacro %}
+
+{# `ts` is new_form_context() in app/services/troubleshooting.py. #}
+{% macro new_job_form(ts, submitted, cancel=True) %}
+  <form method="post" action="/support" class="form">
+    <div class="field">
+      <label for="ts-reference">Task or order <span class="optional">(optional)</span></label>
+      <input type="text" id="ts-reference" name="reference" value="{{ submitted.reference or '' }}" autocomplete="off" placeholder="T3139 or PR-03593">
+      <div id="ts-found" class="ts-found" role="status" hidden></div>
+    </div>
+    <div class="field">
+      <label for="ts-problem">Problem</label>
+      <textarea id="ts-problem" name="problem" rows="2" maxlength="500" placeholder="e.g. igus live: orders page returns 500">{{ submitted.problem or "" }}</textarea>
+      <span class="muted">Leave empty to use the title of the task or order.</span>
+    </div>
+    {{ project_field(submitted.project or "", ts.projects, hint="Leave empty to use the task's or order's project, or " ~ ts.default_project ~ " (CRM - Internal) if there is none.") }}
+    <label class="ts-check"><input type="checkbox" name="start" value="1"{% if submitted.start %} checked{% endif %}>I'm working on it: start my timer now</label>
+    {{ people_field(ts.people, submitted.assignee, submitted.note or "") }}
+    <button type="submit">Open</button>
+    {% if cancel %}<a href="/support" class="link-button">Cancel</a>{% endif %}
+  </form>
+  <script>
+    // Loads the title, description and project of the T or PR number while it is typed.
+    (function () {
+      var input = document.getElementById("ts-reference");
+      var problem = document.getElementById("ts-problem");
+      var found = document.getElementById("ts-found");
+      var project = document.getElementById("ts-project");
+      var timer = null, latest = 0;
+      // Fills an empty field, or one this script filled: never what someone typed.
+      function fill(field, text) {
+        if (field.value.trim() && field.value !== field.dataset.filled) return;
+        field.value = field.dataset.filled = text || "";
+      }
+      function line(tag, text, className) {
+        var el = document.createElement(tag);
+        el.textContent = text;   // CRM text is never treated as HTML
+        if (className) el.className = className;
+        found.appendChild(el);
+      }
+      function show(result) {
+        found.replaceChildren();
+        found.hidden = !result;
+        if (!result) return;
+        if (result.error) { line("span", result.error, "error-inline"); return; }
+        if (result.title) line("strong", result.title);
+        line("span", result.reference + " · " + (result.project ? "project " + result.project : "no project of its own, so {{ ts.default_project }} unless you choose one"), "muted");
+        line("div", result.description || "No description in the CRM.", "ts-description");
+        fill(problem, (result.title || "").slice(0, 500));
+        fill(project, result.project);
+      }
+      function look() {
+        var value = input.value.trim(), mine = ++latest;
+        if (!/^(T|PR-)\d+$/i.test(value)) { show(null); return; }
+        found.hidden = false;
+        found.textContent = "Looking up " + value.toUpperCase() + "…";
+        fetch("/support/lookup?reference=" + encodeURIComponent(value), { credentials: "same-origin" })
+          .then(function (response) { if (!response.ok || response.redirected) throw new Error(); return response.json(); })
+          .catch(function () { return { error: "Couldn't look it up. You can still open it." }; })
+          .then(function (result) { if (mine === latest) show(result); });   // a slow old answer must not win
+      }
+      input.addEventListener("input", function () {
+        // At once, not after the lookup: Open must never send the previous task's project.
+        latest++;
+        fill(problem, "");
+        fill(project, "");
+        clearTimeout(timer);
+        timer = setTimeout(look, 400);
+      });
+      if (input.value) look();
+    })();
+  </script>
+{% endmacro %}
