@@ -69,7 +69,10 @@ from app.services.task_source import OrderProjectInfo  # noqa: E402
 
 TASK_SOURCE = "App\\Models\\TaskVisu\\Task"
 # _env_file=None: these tests must not change once a developer sets the real path or activity in .env.
-ON = Settings(_env_file=None, task_api_time_booking_path="/time-visu/external-bookings")
+ON = Settings(_env_file=None, task_api_time_booking_path="/time-visu/registered-times")
+
+
+PROJECT_IDS = {"P106": 130, "P007": 7, "P900": 900}  # custom_id -> the CRM's Projects.id
 
 
 class FakeCrm:
@@ -104,14 +107,15 @@ def db():
 def _order(db, id, project=None, checked=True, task_id=4523):
     order = CrmOrder(
         id=id, custom_id=f"PR-{id:05d}", source_type=TASK_SOURCE, source_id=task_id,
-        project_custom_id=project, project_checked_at=datetime(2026, 12, 13) if checked else None,
+        project_custom_id=project, project_crm_id=PROJECT_IDS.get(project),
+        project_checked_at=datetime(2026, 12, 13) if checked else None,
     )
     order.positions = [CrmOrderPosition(id=id * 10, pos="10")]
     db.add(order)
 
 
-def _seed(db, *, orders=((1, "P106"),), email="deployer@example.com", machine="101088", minutes=100):
-    db.add(User(id=3, name="Deployer", email=email, source_system_id=machine, role=UserRole.devops))
+def _seed(db, *, orders=((1, "P106"),), crm_user_id=123, crm_machine_id=37, minutes=100):
+    db.add(User(id=3, name="Deployer", crm_user_id=crm_user_id, crm_machine_id=crm_machine_id, role=UserRole.devops))
     for order_id, project in orders:
         _order(db, order_id, project)
     request = DeploymentRequest(
@@ -151,15 +155,15 @@ def test_books_one_booking_per_distinct_project_with_full_hours_each(db):
 
     outcome = book_request_time(db, request, booked_for_id=3, provider_factory=lambda: crm, settings=ON)
 
-    assert sorted(crm.booked, key=lambda p: p["project_custom_id"]) == [
+    common = {
+        "hours_split": 1.75, "user_id": 123, "machine_id": 37, "registered_times_type": "MACHINE",
+        "registerable_type": "App\\Models\\TaskVisu\\Project", "standard_value_key_activity_type_id": "1",
+        "task_id": None, "prod_order_pos_operation_id": None, "date": "2026-12-13",
+    }
+    assert sorted(crm.booked, key=lambda p: p["project_id"]) == [
+        {**common, "project_id": 7, "registerable_id": 7, "comment": "Deployment request #1 (PR-00002, Live) from DevOps"},
         {
-            "type": "EMPLOYEE_MACHINE", "user_email": "deployer@example.com", "project_custom_id": "P007",
-            "machine_custom_id": "101088", "activity": "RGM", "date": "2026-12-13", "hours": 1.75,
-            "comment": "Deployment request #1 (PR-00002, Live) from DevOps",
-        },
-        {
-            "type": "EMPLOYEE_MACHINE", "user_email": "deployer@example.com", "project_custom_id": "P106",
-            "machine_custom_id": "101088", "activity": "RGM", "date": "2026-12-13", "hours": 1.75,
+            **common, "project_id": 130, "registerable_id": 130,
             "comment": "Deployment request #1 (PR-00001, PR-00003, Live) from DevOps",
         },
     ]
@@ -186,7 +190,7 @@ def test_an_order_the_crm_says_has_no_project_is_skipped_without_a_row(db):
 
     book_request_time(db, request, booked_for_id=3, provider_factory=lambda: crm, settings=ON)
 
-    assert [p["project_custom_id"] for p in crm.booked] == ["P007"]
+    assert [p["project_id"] for p in crm.booked] == [7]
     assert set(_rows(db)) == {"P007"}
 
 
@@ -202,7 +206,7 @@ def test_an_order_not_looked_up_yet_is_looked_up_at_deploy_time(db):
     order = db.get(CrmOrder, 1)
     assert (order.task_custom_id, order.project_crm_id, order.project_custom_id) == ("T-4523", 9, "P106")
     assert order.project_checked_at is not None
-    assert [p["project_custom_id"] for p in crm.booked] == ["P106"]
+    assert [p["project_id"] for p in crm.booked] == [9]
 
 
 def test_a_failed_project_lookup_is_recorded_not_skipped_and_retry_resolves_it(db):
@@ -226,7 +230,7 @@ def test_a_failed_project_lookup_is_recorded_not_skipped_and_retry_resolves_it(d
     rows = _rows(db)
     assert set(rows) == {"P007", "P106"}
     assert rows["P106"].status == "booked"
-    assert [p["project_custom_id"] for p in crm.booked] == ["P007", "P106"]  # P007 not re-sent
+    assert [p["project_id"] for p in crm.booked] == [7, 9]  # P007 not re-sent
 
 
 def test_an_over_long_duration_is_held_and_only_sent_when_booked_anyway(db):
@@ -243,7 +247,7 @@ def test_an_over_long_duration_is_held_and_only_sent_when_booked_anyway(db):
     retry_request_time(db, request, provider_factory=lambda: crm, settings=ON)
 
     assert _rows(db)["P106"].status == "booked"
-    assert [p["hours"] for p in crm.booked] == [15.5]
+    assert [p["hours_split"] for p in crm.booked] == [15.5]
 
 
 def test_a_rejected_booking_is_failed_with_the_crm_reason_and_retry_resends_only_it(db):
@@ -268,15 +272,23 @@ def test_a_rejected_booking_is_failed_with_the_crm_reason_and_retry_resends_only
     assert _rows(db)[failed[0].project_custom_id].attempts == 2
 
 
-def test_a_user_without_email_or_crm_id_fails_without_calling_the_crm(db):
-    request = _seed(db, email=None)
+@pytest.mark.parametrize("missing, named", [("crm_user_id", "no CRM user id"), ("crm_machine_id", "no CRM machine id")])
+def test_a_user_without_crm_ids_fails_without_calling_the_crm(db, missing, named):
+    request = _seed(db, **{missing: None})
     crm = FakeCrm()
 
     book_request_time(db, request, booked_for_id=3, provider_factory=lambda: crm, settings=ON)
 
     row = _rows(db)["P106"]
-    assert row.status == "failed" and "no email" in row.error
+    assert row.status == "failed" and row.error == f"Deployer has {named} — run the roster sync, then Retry"
     assert crm.booked == []
+
+    setattr(db.get(User, 3), missing, 55)  # the roster sync filled it in
+    db.commit()
+    retry_request_time(db, request, provider_factory=lambda: crm, settings=ON)
+
+    assert _rows(db)["P106"].status == "booked"
+    assert len(crm.booked) == 1
 
 
 def test_a_crm_client_that_cannot_even_be_built_fails_the_bookings_instead_of_raising(db):
@@ -328,7 +340,7 @@ def test_retry_sends_the_hours_stored_on_the_booking(db):
 
     retry_request_time(db, request, provider_factory=lambda: crm, settings=ON)
 
-    assert [p["hours"] for p in crm.booked] == [3.0]
+    assert [p["hours_split"] for p in crm.booked] == [3.0]
 
 
 def test_book_anyway_that_fails_is_still_sent_on_the_next_retry(db):
@@ -341,7 +353,7 @@ def test_book_anyway_that_fails_is_still_sent_on_the_next_retry(db):
     retry_request_time(db, request, provider_factory=lambda: crm, settings=ON)
 
     assert _rows(db)["P106"].status == "booked"
-    assert [p["hours"] for p in crm.booked] == [15.5]
+    assert [p["hours_split"] for p in crm.booked] == [15.5]
 
 
 def test_an_order_checked_before_its_task_had_a_project_is_rechecked_at_deploy(db):
@@ -351,4 +363,4 @@ def test_an_order_checked_before_its_task_had_a_project_is_rechecked_at_deploy(d
     book_request_time(db, request, booked_for_id=3, provider_factory=lambda: crm, settings=ON)
 
     assert crm.lookups == [{1: 4523}]
-    assert [p["project_custom_id"] for p in crm.booked] == ["P106"]
+    assert [p["project_id"] for p in crm.booked] == [9]

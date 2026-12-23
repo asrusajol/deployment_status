@@ -47,6 +47,8 @@ def booking_comment(request_id: int, order_custom_ids: list[str], environment: D
 # --- booking a completed request -------------------------------------------------------
 
 LOOKUP_FAILED = "project could not be looked up"
+# The PHP class the CRM books the time against (its registerable_type).
+CRM_PROJECT_TYPE = "App\\Models\\TaskVisu\\Project"
 
 
 def _reason(exc: Exception) -> str:
@@ -135,8 +137,10 @@ def book_request_time(
             lookup_error = f"{LOOKUP_FAILED}: {_reason(exc)}"
 
     order_ids_by_project: dict[str, list[str]] = {}
+    crm_id_by_project: dict[str, int | None] = {}
     for order in orders:
         if order.project_custom_id:
+            crm_id_by_project[order.project_custom_id] = order.project_crm_id
             order_ids_by_project.setdefault(order.project_custom_id, []).append(order.custom_id)
 
     existing = {row.project_custom_id: row for row in deployment_request.crm_time_bookings}
@@ -170,19 +174,25 @@ def book_request_time(
             row.status = OVER_LIMIT
             row.error = f"duration {row_hours:g} h exceeds {settings.crm_time_booking_max_hours:g} h"
             continue
-        if not user or not user.email or not user.source_system_id:
-            missing = "no email" if not (user and user.email) else "no CRM machine id"
+        if not user or not user.crm_user_id or not user.crm_machine_id:
+            missing = "no CRM user id" if not (user and user.crm_user_id) else "no CRM machine id"
             row.status = FAILED
             row.error = f"{user.name if user else 'user'} has {missing} — run the roster sync, then Retry"
             continue
         payload = {
-            "type": "EMPLOYEE_MACHINE",
-            "user_email": user.email,
-            "project_custom_id": project_custom_id,
-            "machine_custom_id": user.source_system_id,
-            "activity": settings.crm_time_booking_activity,
+            "hours_split": row_hours,
+            "user_id": user.crm_user_id,
+            "machine_id": user.crm_machine_id,
+            # The CRM defines employees as machines: machine hours are the person's hours
+            # (decided by the user), so not EMPLOYEE or EMPLOYEE_MACHINE.
+            "registered_times_type": "MACHINE",
+            "project_id": crm_id_by_project[project_custom_id],
+            "registerable_id": crm_id_by_project[project_custom_id],
+            "registerable_type": CRM_PROJECT_TYPE,
+            "standard_value_key_activity_type_id": settings.crm_time_booking_activity_type_id,
+            "task_id": None,
+            "prod_order_pos_operation_id": None,
             "date": booking_date(execution.completed_at, settings.crm_time_booking_timezone),
-            "hours": row_hours,
             "comment": booking_comment(deployment_request.id, order_custom_ids, deployment_request.environment),
         }
         row.attempts = (row.attempts or 0) + 1

@@ -38,11 +38,12 @@ class Settings(BaseSettings):
     task_api_plant_id: int = 1
 
     # Time booking on Deployed (docs/superpowers/specs/2026-12-13-crm-time-booking-design.md).
-    # Path of the CRM's booking endpoint under task_api_base_url. Unset = booking is off: the
-    # endpoint was still being built when this shipped, so it must stay dormant until then.
+    # Path of the CRM's booking endpoint under task_api_base_url: /time-visu/registered-times.
+    # Unset = booking is off.
     task_api_time_booking_path: str | None = None
-    # "Will be defined later" (the user) — one code for every booking until then.
-    crm_time_booking_activity: str = "RGM"
+    # The CRM's StandardValueKeyActivityTypes.id for every booking: 1 is "RGM" (checked
+    # 2026-12-23).
+    crm_time_booking_activity_type_id: str = "1"
     # A deployment left open overnight must not book a day's worth of hours unseen: over this,
     # the booking is held and flagged until someone confirms it.
     crm_time_booking_max_hours: float = 8

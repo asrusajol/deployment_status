@@ -3533,7 +3533,7 @@ class _FakeCrm:
         self.booked.append(payload)
 
 
-def _booking_on(crm, path="/time-visu/external-bookings"):
+def _booking_on(crm, path="/time-visu/registered-times"):
     settings = get_settings().model_copy(update={"task_api_time_booking_path": path})
     fastapi_app.dependency_overrides[get_settings] = lambda: settings
     fastapi_app.dependency_overrides[get_crm_provider_factory] = lambda: (lambda: crm)
@@ -3542,18 +3542,18 @@ def _booking_on(crm, path="/time-visu/external-bookings"):
 def _seed_bookable_request(session):
     _seed_in_progress_standard_request(session)
     order = CrmOrder(
-        id=1, custom_id="PR-04100", project_custom_id="P106", project_checked_at=datetime(2026, 12, 13)
+        id=1, custom_id="PR-04100", project_custom_id="P106", project_crm_id=130, project_checked_at=datetime(2026, 12, 13)
     )
     order.positions = [CrmOrderPosition(id=10, pos="10")]
     session.add(order)
     deployer = session.get(User, 3)
-    deployer.email, deployer.source_system_id = "deployer@example.com", "101088"
+    deployer.crm_user_id, deployer.crm_machine_id = 122, 36
     make_user(
         session, id=4, name="Finisher", username="finisher", password=DEFAULT_TEST_PASSWORD,
         machine_group_id=DEPLOY_TEAM_MACHINE_GROUP_ID,
     )
     finisher = session.get(User, 4)
-    finisher.email, finisher.source_system_id = "finisher@example.com", "101099"
+    finisher.crm_user_id, finisher.crm_machine_id = 123, 37
     session.get(DeploymentRequest, 1).crm_position_ids = "10"
     session.commit()
 
@@ -3568,9 +3568,7 @@ def test_deploy_books_time_for_whoever_clicked_deployed(web):
     response = client.post("/requests/1/deploy", data={"current_version": "2026.34.34"}, follow_redirects=True)
 
     assert session.get(DeploymentRequest, 1).status == RequestStatus.completed
-    assert [(p["user_email"], p["machine_custom_id"], p["project_custom_id"]) for p in crm.booked] == [
-        ("finisher@example.com", "101099", "P106")
-    ]
+    assert [(p["user_id"], p["machine_id"], p["project_id"]) for p in crm.booked] == [(123, 37, 130)]
     assert "time booked (0.25 h)" in response.text
 
 
@@ -3677,7 +3675,7 @@ def test_retry_resends_the_failed_booking_for_the_original_person(web):
 
     response = client.post("/requests/1/crm-time/retry", follow_redirects=True)
 
-    assert [p["user_email"] for p in crm.booked] == ["finisher@example.com"]
+    assert [p["user_id"] for p in crm.booked] == [123]
     session.expire_all()
     assert session.query(CrmTimeBooking).one().status == "booked"
     assert "time booked (0.25 h)" in response.text

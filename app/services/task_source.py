@@ -476,13 +476,19 @@ class InHouseTaskSourceProvider:
         return result
 
     def book_time(self, payload: dict) -> None:
-        """POST one time booking. Raises on anything but 2xx (via _request).
+        """POST one time booking, created by the account the tracker logs in with. Raises on
+        anything but 2xx (via _request).
 
         10 s, not the client's 30: someone is waiting on the Deployed click.
         """
         if not self._time_booking_path:
             raise RuntimeError("task_api_time_booking_path is not configured.")
-        self._request("POST", self._time_booking_path, json=payload, timeout=10.0)
+        self._ensure_token()
+        if self._crm_user_id is None:
+            raise RuntimeError("CRM login response had no user id to book the time as")
+        self._request(
+            "POST", self._time_booking_path, json={**payload, "user_id_creator": self._crm_user_id}, timeout=10.0
+        )
 
     def get_task(self, task_id: str) -> TaskInfo | None:
         raise NotImplementedError(

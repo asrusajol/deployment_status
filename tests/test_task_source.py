@@ -846,20 +846,24 @@ def _make_booking_provider(handler):
         task_api_base_url="http://crm.test.local/api",
         task_api_username="ahamad",
         task_api_password="placeholder",
-        task_api_time_booking_path="/time-visu/external-bookings",
+        task_api_time_booking_path="/time-visu/registered-times",
     )
     client = httpx.Client(base_url=settings.task_api_base_url, transport=httpx.MockTransport(handler))
     return InHouseTaskSourceProvider(settings, client=client)
 
 
 BOOKING = {
-    "type": "EMPLOYEE_MACHINE",
-    "user_email": "deployer@example.com",
-    "project_custom_id": "P106",
-    "machine_custom_id": "101088",
-    "activity": "RGM",
-    "date": "2026-12-13",
-    "hours": 2.5,
+    "hours_split": 1.75,
+    "user_id": 123,
+    "machine_id": 37,
+    "project_id": 130,
+    "registerable_id": 130,
+    "registerable_type": "App\\Models\\TaskVisu\\Project",
+    "registered_times_type": "MACHINE",
+    "standard_value_key_activity_type_id": "1",
+    "task_id": None,
+    "prod_order_pos_operation_id": None,
+    "date": "2026-12-23",
     "comment": "Deployment request #1 (PR-04100, Live) from DevOps",
 }
 
@@ -869,10 +873,11 @@ def test_book_time_posts_the_payload_with_the_bearer_token_and_a_short_timeout()
 
     def handler(request):
         if request.url.path == "/api/login":
-            return httpx.Response(200, json={"token": "tok-1"})
+            return httpx.Response(200, json={"token": "tok-1", "user": {"id": 59}})
         seen["method"] = request.method
         seen["path"] = request.url.path
         seen["auth"] = request.headers["Authorization"]
+        seen["accept"] = request.headers["Accept"]
         seen["body"] = json.loads(request.content)
         seen["timeout"] = request.extensions["timeout"]["read"]
         return httpx.Response(201, json={"message": "ok"})
@@ -881,9 +886,10 @@ def test_book_time_posts_the_payload_with_the_bearer_token_and_a_short_timeout()
 
     assert seen == {
         "method": "POST",
-        "path": "/api/time-visu/external-bookings",
+        "path": "/api/time-visu/registered-times",
         "auth": "Bearer tok-1",
-        "body": BOOKING,
+        "accept": "application/json",
+        "body": {**BOOKING, "user_id_creator": 59},
         "timeout": 10.0,
     }
 
@@ -891,8 +897,17 @@ def test_book_time_posts_the_payload_with_the_bearer_token_and_a_short_timeout()
 def test_book_time_raises_on_a_rejected_booking():
     def handler(request):
         if request.url.path == "/api/login":
-            return httpx.Response(200, json={"token": "tok-1"})
+            return httpx.Response(200, json={"token": "tok-1", "user": {"id": 59}})
         return httpx.Response(422, json={"message": "Unknown project"})
 
     with pytest.raises(httpx.HTTPStatusError):
+        _make_booking_provider(handler).book_time(BOOKING)
+
+
+def test_book_time_refuses_to_send_without_a_creator_id():
+    def handler(request):
+        assert request.url.path == "/api/login", "nothing may be booked without a creator"
+        return httpx.Response(200, json={"token": "tok-1"})
+
+    with pytest.raises(RuntimeError, match="user id"):
         _make_booking_provider(handler).book_time(BOOKING)
