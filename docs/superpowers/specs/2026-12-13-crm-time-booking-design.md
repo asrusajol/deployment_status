@@ -1,7 +1,72 @@
 # CRM time booking on deploy — design
 
-Status: approach agreed with the user on 2026-12-13; builder review answered. Pending
-final approval of this document.
+Status: built on `feature/crm-time-booking`. Revised 2026-12-23 (endpoint changed, see below);
+the revision is pending the user's approval.
+
+## Revision 2026-12-23: book through `/time-visu/registered-times`
+
+The user supplied a working sample request and chose its endpoint over
+`/time-visu/external/registered-times`. **This section replaces** the request body under
+Constraints, the `user_email` / `machine_custom_id` and Activity rows under
+"Decided with the user", section 3's field table and missing-email rule, and the
+`crm_time_booking_activity` setting. Everything else stands: Start → Deployed hours, the
+8 h hold, one booking per project, whoever clicked Deployed, Retry / Book anyway.
+
+`POST {TASK_API_BASE_URL}/time-visu/registered-times`, bearer token from `/login`:
+
+| Field | Value |
+|---|---|
+| `hours_split` | the stored hours (0.25 steps) |
+| `user_id_creator` | id of the CRM account the tracker logs in with, from the `/login` response (`user.id`). In the sample it is 59, the person signed in |
+| `user_id` | `users.crm_user_id` (new) of whoever clicked Deployed: the CRM's `Users.id` |
+| `machine_id` | `users.crm_machine_id` (new) of the same person: the CRM's `Machines.id` |
+| `project_id`, `registerable_id` | `crm_orders.project_crm_id` (already imported) |
+| `registerable_type` | `"App\\Models\\TaskVisu\\Project"` |
+| `registered_times_type` | `"MACHINE"`, as in the sample. Decided by the user on 2026-12-23: this CRM defines employees as machines, so machine hours are the person's hours |
+| `comment` | `Deployment request #<id> (<orders>, <Test/Live>) from DevOps`, as before. Not in the sample, but the CRM page sends it |
+| `standard_value_key_activity_type_id` | setting `crm_time_booking_activity_type_id`, default `"1"` |
+| `date` | local day of `completed_at`, as before |
+| `task_id`, `prod_order_pos_operation_id` | `null` |
+
+- The two new ids come from the daily roster sync. If either is missing, the booking is
+  `failed` with a reason that says to run the roster sync, and nothing is sent.
+- If the login response has no user id, the booking is `failed`; a null creator is never sent.
+- **Login token reuse** (user's request, 2026-12-23): a CRM session lasts 12 hours, so one
+  token is saved and reused by imports and bookings. When the CRM rejects it (401), the
+  tracker logs in once more, saves the new token and repeats the call. Other errors never
+  trigger a login or a repeat: a repeated booking could be booked twice.
+  - It is kept in the database (`crm_api_session`, one row), because the web app runs in a
+    container while cron may run on the host. It is tied to the base URL and username, so a
+    test token is never sent to production.
+  - It is stored as plain text: anyone who can read the database, or a dump of it, could use
+    it until it expires. It is never logged.
+  - Every CRM call must send `Accept: application/json`. Without it this CRM answers an
+    expired token with 403 instead of 401 (checked 2026-12-23), and the new login never runs.
+- Test and production differ only in `TASK_API_BASE_URL` and the login in `.env`.
+- Numeric ids are only valid in the CRM they came from. The roster, orders and projects must
+  be imported from the same CRM that receives the bookings.
+
+**Checked in the CRM (`crm.test.local`) on 2026-12-23, read-only:**
+
+- The sample's entry exists: 3 machine hours and 0 employee hours, as intended for `MACHINE`.
+  The CRM's "Report Hours Employee" for 1 to 23 December does not list it.
+- User 123 and machine 37 are the same person: both have `custom_id` 102009. Of 48 machines,
+  45 have a user with the same `custom_id`, and their names match apart from spelling.
+- Project 130 is `P097`. Activity type 1 is `RGM`.
+- Decimal hours are stored (0.25, 9.25).
+- The CRM's own page has the types `EMPLOYEE`, `MACHINE` and `EMPLOYEE_MACHINE`, and sends
+  `comment` to this endpoint.
+- Daily limits of 12 h per employee and 12 h per machine are switched on in the settings.
+- The endpoint this replaces already works with this CRM: the entry for 14 Dec commented
+  "Deployment request #44 (PR-03513, Test) from DevOps". It was sent as `EMPLOYEE_MACHINE`, so
+  it has employee hours as well as machine hours.
+
+**Still open, to settle in the live check or with the CRM developer:**
+
+1. May the tracker's own CRM login post to this endpoint? It logs in with `ignorePermissions`;
+   the sample used a browser session.
+2. Does the CRM reject duplicates? If not, Retry after a timeout can book twice.
+3. Does the API enforce the 12 h limits, or only the page?
 
 ## Why
 
