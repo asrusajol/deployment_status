@@ -463,6 +463,29 @@
       connectLiveUpdateSocket();
       setTimeout(reloadWhenNoDialogOpen, FALLBACK_RELOAD_MS);
 
+      // --- One action at a time --------------------------------------------------------
+      // Mark Deployed answers only after the CRM time booking (seconds). A second click
+      // meanwhile hit an already completed request, and the browser showed that raw 409
+      // instead of this page (request #2514, 2026-12-23).
+      var sendingAction = false;
+      document.addEventListener("submit", function (event) {
+        var form = event.target;
+        var action = form.getAttribute("action") || "";
+        if (event.defaultPrevented || !/^\/requests\/\d+\//.test(action)) return;
+        if (sendingAction) {
+          event.preventDefault();
+          return;
+        }
+        sendingAction = true;
+        var button = form.querySelector('button[type="submit"]');
+        button.disabled = true;
+        if (form.closest("dialog") && /\/deploy$/.test(action)) button.textContent = "Deploying…";
+      });
+      // Back can restore this page as it was left, still locked: load it fresh instead.
+      window.addEventListener("pageshow", function (event) {
+        if (event.persisted) window.location.reload();
+      });
+
       // --- Checklist ticks -----------------------------------------------------------
       // Pre-checks a pop-up's boxes from the opener's data-ticked and saves each change
       // immediately. On success the opener's data-ticked is updated too, so reopening
