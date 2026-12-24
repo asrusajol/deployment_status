@@ -266,7 +266,7 @@ def test_one_crm_entry_per_day_for_the_person_who_worked(db):
         ("2026-12-21", 2.25, 106, 106, 101, 11), ("2026-12-22", 0.75, 106, 106, 101, 11),
     ]
     assert crm.booked[0]["comment"] == f"Support #{member.job_id} (T3139): Orders page returns 500"
-    assert crm.booked[0]["registered_times_type"] == "MACHINE"
+    assert crm.booked[0]["registered_times_type"] == "EMPLOYEE_MACHINE"
 
 
 def test_sending_again_never_repeats_a_booked_day(db):

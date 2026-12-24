@@ -859,7 +859,7 @@ BOOKING = {
     "project_id": 130,
     "registerable_id": 130,
     "registerable_type": "App\\Models\\TaskVisu\\Project",
-    "registered_times_type": "MACHINE",
+    "registered_times_type": "EMPLOYEE_MACHINE",
     "standard_value_key_activity_type_id": "1",
     "task_id": None,
     "prod_order_pos_operation_id": None,

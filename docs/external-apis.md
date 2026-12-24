@@ -337,7 +337,7 @@ timeout; any non-2xx counts as failed.
   "user_id_creator": 59,
   "user_id": 123,
   "machine_id": 37,
-  "registered_times_type": "MACHINE",
+  "registered_times_type": "EMPLOYEE_MACHINE",
   "project_id": 130,
   "registerable_id": 130,
   "registerable_type": "App\\Models\\TaskVisu\\Project",
@@ -352,8 +352,8 @@ timeout; any non-2xx counts as failed.
 - `user_id` / `machine_id`: `users.crm_user_id` / `crm_machine_id` of whoever clicked
   Deployed, filled by `sync-roster`. Missing → the booking fails without calling the CRM.
 - `user_id_creator`: the account the tracker logs in with.
-- `MACHINE`: this CRM defines employees as machines, so machine hours are the person's hours.
-  They count in the CRM's machine totals, not in "Report Hours Employee".
+- `EMPLOYEE_MACHINE`: one entry that counts as both employee and machine hours, like the CRM's
+  own Time Record page saves it. Entries booked before this change (2026-12-24) are `MACHINE`.
 - `standard_value_key_activity_type_id`: `CRM_TIME_BOOKING_ACTIVITY_TYPE_ID`; 1 is `RGM`.
 - These ids are only valid in the CRM they were synced from.
 - No project (DB dump, test.local, orders without one): booked on

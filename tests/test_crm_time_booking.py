@@ -161,7 +161,7 @@ def test_books_one_booking_per_distinct_project_with_full_hours_each(db):
     outcome = book_request_time(db, request, booked_for_id=3, provider_factory=lambda: crm, settings=ON)
 
     common = {
-        "hours_split": 1.75, "user_id": 123, "machine_id": 37, "registered_times_type": "MACHINE",
+        "hours_split": 1.75, "user_id": 123, "machine_id": 37, "registered_times_type": "EMPLOYEE_MACHINE",
         "registerable_type": "App\\Models\\TaskVisu\\Project", "standard_value_key_activity_type_id": "1",
         "task_id": None, "prod_order_pos_operation_id": None, "date": "2026-12-13",
     }
