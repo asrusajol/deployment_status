@@ -75,9 +75,9 @@ def time_payload(user: User, *, hours: float, day: str, comment: str, settings: 
         "hours_split": hours,
         "user_id": user.crm_user_id,
         "machine_id": user.crm_machine_id,
-        # The CRM defines employees as machines: machine hours are the person's hours
-        # (decided by the user), so not EMPLOYEE or EMPLOYEE_MACHINE.
-        "registered_times_type": "MACHINE",
+        # One entry that counts as both the person's employee and machine hours, like the
+        # CRM's own Time Record page saves it (decided by the user 2026-12-24).
+        "registered_times_type": "EMPLOYEE_MACHINE",
         "registerable_type": CRM_PROJECT_TYPE,
         "standard_value_key_activity_type_id": settings.crm_time_booking_activity_type_id,
         "task_id": None,

@@ -22,7 +22,7 @@ Constraints, the `user_email` / `machine_custom_id` and Activity rows under
 | `machine_id` | `users.crm_machine_id` (new) of the same person: the CRM's `Machines.id` |
 | `project_id`, `registerable_id` | `crm_orders.project_crm_id` (already imported) |
 | `registerable_type` | `"App\\Models\\TaskVisu\\Project"` |
-| `registered_times_type` | `"MACHINE"`, as in the sample. Decided by the user on 2026-12-23: this CRM defines employees as machines, so machine hours are the person's hours |
+| `registered_times_type` | `"EMPLOYEE_MACHINE"` since 2026-12-24 (the user's decision). Before that `"MACHINE"`, as in the sample. Decided by the user on 2026-12-23: this CRM defines employees as machines, so machine hours are the person's hours |
 | `comment` | `Deployment request #<id> (<orders>, <Test/Live>) from DevOps`, as before. Not in the sample, but the CRM page sends it |
 | `standard_value_key_activity_type_id` | setting `crm_time_booking_activity_type_id`, default `"1"` |
 | `date` | local day of `completed_at`, as before |
